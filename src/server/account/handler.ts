@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { getConfig } from "@/server/config";
 import { actionError } from "@/server/errors";
-import { clearAccountGrant, clearAuthenticatedSession, clearPendingSession, readAuthenticatedSession } from "@/server/session";
+import { clearAccountGrant, clearAuthenticatedSession, clearIdpLinkGrant, clearPendingSession, readAuthenticatedSession } from "@/server/session";
 import { zitadel } from "@/server/zitadel/service";
 import { AccountError, ApplicationRpcError, assert } from "./errors";
 import { accountIdentity, accountProfile } from "./identity";
@@ -10,6 +10,7 @@ import { Applications } from "./applications";
 import { avatarFile } from "./avatar";
 import { devices, revokeDevice } from "./devices";
 import { addOtp, authenticationMethods, checkFactor, confirmPhone, confirmTotp, finishKey, removeFactor, sendCheck, startKey, startPhone, startTotp } from "./factors";
+import { listAccountIdentityProviders, removeAccountIdpLink, startAccountIdpLink } from "./idps";
 import { removeAvatar, updateEmail, updatePassword, updateProfile, updateUsername, uploadAvatar } from "./profile";
 import { applicationSchema, parse, profileSchema, usernameUpdateSchema } from "./validation";
 
@@ -62,7 +63,7 @@ export async function handleAccountRequest(request: Request, path: string[]) {
       const ref = await readAuthenticatedSession();
       try { if (ref) await zitadel.deleteSession(ref); }
       catch { /* An already expired upstream session must not prevent local logout. */ }
-      finally { await Promise.all([clearAuthenticatedSession(), clearPendingSession(), clearAccountGrant()]); }
+      finally { await Promise.all([clearAuthenticatedSession(), clearPendingSession(), clearAccountGrant(), clearIdpLinkGrant()]); }
       return json({ signedOut: true });
     }
     // These are the ONLY endpoints allowed to continue after newly enrolling a
@@ -78,11 +79,11 @@ export async function handleAccountRequest(request: Request, path: string[]) {
       if (pathname === "/me/phone/verify") return json(await confirmPhone(parse(z.object({ code }), data).code));
     }
     const identity = await accountIdentity();
-    if (pathname === "/me" && method === "GET") return json({ account: accountProfile(identity.state.user) });
+    if (pathname === "/me" && method === "GET") return json({ account: accountProfile(identity.state.user, identity.state.session) });
     if (pathname === "/me" && method === "PATCH") return json(await updateProfile(identity, parse(profileSchema, data)));
     if (pathname === "/me/username" && method === "POST") return json(await updateUsername(identity, parse(usernameUpdateSchema, data)));
-    if (pathname === "/me/email" && method === "POST") return json(await updateEmail(identity, parse(z.object({ email: z.email().max(320), password }), data)));
-    if (pathname === "/me/password" && method === "POST") return json(await updatePassword(identity, parse(z.object({ currentPassword: password, password }), data)));
+    if (pathname === "/me/email" && method === "POST") return json(await updateEmail(identity, parse(z.object({ email: z.email().max(320), password: password.optional() }), data)));
+    if (pathname === "/me/password" && method === "POST") return json(await updatePassword(identity, parse(z.object({ currentPassword: password.optional(), password }), data)));
     if (pathname === "/me/avatar" && method === "POST") return json(await uploadAvatar(identity, await avatarFile(request)));
     if (pathname === "/me/avatar" && method === "DELETE") return json(await removeAvatar(identity));
     if (pathname === "/me/methods" && method === "GET") return json(await authenticationMethods(identity));
@@ -94,6 +95,9 @@ export async function handleAccountRequest(request: Request, path: string[]) {
     if (pathname === "/me/methods/totp" && method === "POST") return json(await startTotp(identity));
     if (pathname === "/me/methods/otp" && method === "POST") return json(await addOtp(identity, parse(z.object({ type: z.enum(["otp-email", "otp-sms"]) }), data).type));
     if (pathname === "/me/phone" && method === "POST") return json(await startPhone(identity, parse(z.object({ phone: z.string().regex(/^\+[1-9]\d{1,14}$/, "请填写带国家区号的手机号码，例如 +8613800138000。") }), data).phone));
+    if (pathname === "/me/idps" && method === "GET") return json(await listAccountIdentityProviders(identity));
+    if (pathname === "/me/idps/start" && method === "POST") return json(await startAccountIdpLink(identity, parse(z.object({ idpId: z.string().min(1).max(1024) }), data).idpId));
+    if (pathname === "/me/idps" && method === "DELETE") return json(await removeAccountIdpLink(identity, parse(z.object({ idpId: z.string().min(1).max(1024), linkedUserId: z.string().min(1).max(1024) }), data)));
     if (pathname === "/me/sessions" && method === "GET") return json({ devices: await devices(identity) });
     if (path.length === 3 && path[0] === "me" && path[1] === "sessions" && method === "DELETE") return json(await revokeDevice(identity, path[2]));
     if (path[0] === "apps") {

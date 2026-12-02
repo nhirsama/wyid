@@ -1,21 +1,25 @@
+import { randomBytes } from "node:crypto";
 import { create, type JsonObject, type MessageInitShape } from "@bufbuild/protobuf";
 import type { Duration } from "@bufbuild/protobuf/wkt";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { makeReqCtx } from "@zitadel/client/v2";
+import { AutoLinkingOption } from "@zitadel/proto/zitadel/idp/v2/idp_pb.js";
 import { CreateSessionRequestSchema, SetSessionRequestSchema } from "@zitadel/proto/zitadel/session/v2/session_service_pb.js";
 import { CreateCallbackRequestSchema } from "@zitadel/proto/zitadel/oidc/v2/oidc_service_pb.js";
 import { ErrorReason, type AuthRequest } from "@zitadel/proto/zitadel/oidc/v2/authorization_pb.js";
 import { UserVerificationRequirement } from "@zitadel/proto/zitadel/session/v2/challenge_pb.js";
-import { PasskeysType, SecondFactorType, MultiFactorType } from "@zitadel/proto/zitadel/settings/v2/login_settings_pb.js";
-import { AuthFactorState } from "@zitadel/proto/zitadel/user/v2/user_pb.js";
-import { TextQueryMethod } from "@zitadel/proto/zitadel/object/v2/object_pb.js";
+import { IdentityProviderType, PasskeysType, SecondFactorType, MultiFactorType } from "@zitadel/proto/zitadel/settings/v2/login_settings_pb.js";
+import { AuthFactorState, SetHumanProfileSchema } from "@zitadel/proto/zitadel/user/v2/user_pb.js";
+import { OrganizationSchema, TextQueryMethod } from "@zitadel/proto/zitadel/object/v2/object_pb.js";
 import { NotificationType } from "@zitadel/proto/zitadel/user/v2/password_pb.js";
 import type { AddHumanUserRequest } from "@zitadel/proto/zitadel/user/v2/user_service_pb.js";
 import { AddHumanUserRequestSchema } from "@zitadel/proto/zitadel/user/v2/user_service_pb.js";
 import type { Factor, LoginPolicy, RegisterInput } from "@/lib/auth";
+import type { IdentityProviderAutoLinking, IdentityProviderTypeKey } from "@/lib/idp";
 import { siteUrl } from "@/lib/paths";
 import { getConfig } from "@/server/config";
 import { AuthError } from "@/server/errors";
-import { getClients } from "./sdk";
+import { getClients, getOrganizationClients } from "./sdk";
 
 // 使用安装版本的消息类型，避免用字符串反射或自建 REST 协议绕过 SDK 校验。
 type CheckInput = NonNullable<MessageInitShape<typeof CreateSessionRequestSchema>["checks"]>;
@@ -81,6 +85,60 @@ async function callbackAllowsHttp(request: AuthRequest) {
   if (!app) throw new AuthError("无法读取当前应用的开发模式，不允许使用 HTTP 回调。");
   if (app.config.case !== "oidcConfig" || app.config.value.devMode !== true) throw new AuthError("当前应用未开启开发模式，不允许使用 HTTP 回调。");
   return true;
+}
+function mapIdpType(type?: IdentityProviderType): IdentityProviderTypeKey {
+  switch (type) {
+    case IdentityProviderType.GOOGLE: return "google";
+    case IdentityProviderType.GITHUB: return "github";
+    case IdentityProviderType.GITHUB_ES: return "github-es";
+    case IdentityProviderType.GITLAB: return "gitlab";
+    case IdentityProviderType.GITLAB_SELF_HOSTED: return "gitlab-self-hosted";
+    case IdentityProviderType.APPLE: return "apple";
+    case IdentityProviderType.AZURE_AD: return "azure-ad";
+    case IdentityProviderType.OIDC: return "oidc";
+    case IdentityProviderType.OAUTH: return "oauth";
+    case IdentityProviderType.SAML: return "saml";
+    case IdentityProviderType.JWT: return "jwt";
+    case IdentityProviderType.LDAP: return "ldap";
+    default: return "unspecified";
+  }
+}
+function mapAutoLinking(option?: AutoLinkingOption): IdentityProviderAutoLinking {
+  switch (option) {
+    case AutoLinkingOption.USERNAME: return "username";
+    case AutoLinkingOption.EMAIL: return "email";
+    default: return "unspecified";
+  }
+}
+export function normalizeIdpUsername(raw?: string, email?: string) {
+  const source = raw?.trim() || email?.trim() || "";
+  const local = source.includes("@") ? source.slice(0, source.indexOf("@")) : source;
+  const cleaned = local.replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 100);
+  return cleaned || `user-${randomBytes(4).toString("hex")}`;
+}
+export function prepareIdpRegistration(request: AddHumanUserRequest, organizationId?: string): AddHumanUserRequest {
+  const prepared = create(AddHumanUserRequestSchema, request);
+  const username = normalizeIdpUsername(prepared.username, prepared.email?.email);
+  const profile = prepared.profile;
+  const fullName = [profile?.givenName?.trim(), profile?.familyName?.trim()].filter(Boolean).join(" ");
+  const displayName = profile?.displayName?.trim() || fullName || username;
+  const givenName = profile?.givenName?.trim() || displayName;
+  const familyName = profile?.familyName?.trim() || displayName;
+  const nickName = profile?.nickName?.trim() || displayName;
+  const preferredLanguage = profile?.preferredLanguage?.trim() || "zh-CN";
+  prepared.username = username;
+  if (organizationId && !prepared.organization) {
+    prepared.organization = create(OrganizationSchema, { org: { case: "orgId", value: organizationId } });
+  }
+  prepared.profile = create(SetHumanProfileSchema, {
+    givenName,
+    familyName,
+    nickName,
+    displayName,
+    preferredLanguage,
+    ...(profile?.gender !== undefined ? { gender: profile.gender } : {}),
+  });
+  return prepared;
 }
 function mailTemplate(path: string, authRequestId?: string) {
   const base = siteUrl(path, getConfig().appUrl);
@@ -153,7 +211,15 @@ export const zitadel = {
       secondFactorLifetimeMs: durationMs(value.secondFactorCheckLifetime),
       multiFactorLifetimeMs: durationMs(value.multiFactorCheckLifetime),
       passwordPolicy: { minLength: Number(p.minLength), uppercase: p.requiresUppercase, lowercase: p.requiresLowercase, number: p.requiresNumber, symbol: p.requiresSymbol },
-      identityProviders: providers.map(provider => ({ id: provider.id, name: provider.name, creationAllowed: Boolean(provider.options?.isCreationAllowed), autoCreation: Boolean(provider.options?.isAutoCreation) })),
+      identityProviders: providers.map(provider => ({
+        id: provider.id,
+        name: provider.name,
+        type: mapIdpType(provider.type),
+        creationAllowed: Boolean(provider.options?.isCreationAllowed),
+        autoCreation: Boolean(provider.options?.isAutoCreation),
+        linkingAllowed: Boolean(provider.options?.isLinkingAllowed),
+        autoLinking: mapAutoLinking(provider.options?.autoLinking),
+      })),
     };
   },
   async createSession(checks: CheckInput, challenges?: ChallengeInput, options?: CreateSessionOptions) {
@@ -252,6 +318,13 @@ export const zitadel = {
     ], query: { limit: 2 } });
     return result.result.length === 1 ? result.result[0] : undefined;
   },
+  async findUserByEmail(email: string, organizationId?: string) {
+    const result = await getClients().user.listUsers({ queries: [
+      { query: { case: "emailQuery", value: { emailAddress: email, method: TextQueryMethod.EQUALS_IGNORE_CASE } } },
+      ...(organizationId ? [{ query: { case: "organizationIdQuery" as const, value: { organizationId } } }] : []),
+    ], query: { limit: 2 } });
+    return result.result.length === 1 ? result.result[0] : undefined;
+  },
   async requestPasswordReset(userId: string, authRequestId?: string) {
     await getClients().user.passwordReset({ userId, medium: { case: "sendLink", value: { notificationType: NotificationType.Email, urlTemplate: mailTemplate("/reset-password", authRequestId) } } });
   },
@@ -310,18 +383,48 @@ export const zitadel = {
   async verifyEnrollmentPhone(userId: string, code: string) {
     await getClients().user.verifyPhone({ userId, verificationCode: code });
   },
-  async startIdp(idpId: string, state: string) {
-    const url = siteUrl("/idp/callback", getConfig().appUrl);
+  async startIdp(idpId: string, state: string, callbackPath = "/idp/callback", organizationId?: string) {
+    const url = siteUrl(callbackPath, getConfig().appUrl);
     url.searchParams.set("state", state);
-    const result = await getClients().user.startIdentityProviderIntent({ idpId, content: { case: "urls", value: { successUrl: url.toString(), failureUrl: `${url}&failed=1` } } });
+    const client = (organizationId ? getOrganizationClients(organizationId) : getClients()).user;
+    const result = await client.startIdentityProviderIntent({ idpId, content: { case: "urls", value: { successUrl: url.toString(), failureUrl: `${url}&failed=1` } } });
     if (result.nextStep.case === "authUrl") return { ...result, nextStep: { case: "authUrl" as const, value: safeRedirect(result.nextStep.value) } };
     if (result.nextStep.case === "formData") return { ...result, nextStep: { case: "formData" as const, value: { ...result.nextStep.value, url: safeRedirect(result.nextStep.value.url) } } };
     return result;
   },
-  async retrieveIdp(idpIntentId: string, idpIntentToken: string) {
-    return getClients().user.retrieveIdentityProviderIntent({ idpIntentId, idpIntentToken });
+  async retrieveIdp(idpIntentId: string, idpIntentToken: string, organizationId?: string) {
+    const client = (organizationId ? getOrganizationClients(organizationId) : getClients()).user;
+    return client.retrieveIdentityProviderIntent({ idpIntentId, idpIntentToken });
   },
-  async registerIdpUser(request: AddHumanUserRequest) {
-    return getClients().user.addHumanUser(create(AddHumanUserRequestSchema, request));
+  async registerIdpUser(request: AddHumanUserRequest, organizationId?: string) {
+    let prepared = prepareIdpRegistration(request, organizationId);
+    const base = (prepared.username || "user").slice(0, 93).replace(/-+$/, "") || "user";
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await getClients().user.addHumanUser(prepared);
+      } catch (error) {
+        if (error instanceof ConnectError && error.code === Code.AlreadyExists && attempt < 3) {
+          prepared = create(AddHumanUserRequestSchema, { ...prepared, username: `${base}-${randomBytes(3).toString("hex")}` });
+          continue;
+        }
+        throw error;
+      }
+    }
+  },
+  async listIdpLinks(userId: string) {
+    const links = [];
+    for (let offset = 0n; ;) {
+      const page = await getClients().user.listIDPLinks({ userId, query: { offset, limit: 100 } });
+      links.push(...page.result);
+      offset += BigInt(page.result.length);
+      if (!page.result.length || offset >= (page.details?.totalResult ?? offset)) break;
+    }
+    return links;
+  },
+  async addIdpLink(userId: string, link: { idpId: string; userId: string; userName: string }) {
+    await getClients().user.addIDPLink({ userId, idpLink: link });
+  },
+  async removeIdpLink(userId: string, idpId: string, linkedUserId: string) {
+    await getClients().user.removeIDPLink({ userId, idpId, linkedUserId });
   },
 };

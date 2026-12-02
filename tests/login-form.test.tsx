@@ -41,4 +41,26 @@ describe("existing login page presentation", () => {
     expect(html).toContain('method="post"');
     expect(html).not.toContain("使用通行密钥登录");
   });
+
+  it("renders identity providers side-by-side above passkey using provider.name first with generic type fallback", () => {
+    const html = renderToStaticMarkup(
+      <LoginForm
+        context={{}}
+        policy={{
+          ...policy,
+          identityProviders: [
+            { id: "idp-google", name: "Google 账号", type: "google", creationAllowed: true, autoCreation: true },
+            { id: "idp-github", name: "", type: "github", creationAllowed: true, autoCreation: true },
+            { id: "idp-oidc", name: "公司 SSO", type: "oidc", creationAllowed: false, autoCreation: false },
+          ],
+        }}
+      />,
+    );
+    expect(html).toContain('class="idp-methods"');
+    expect(html).toContain("Google 账号");
+    expect(html).toContain("GitHub");
+    expect(html).toContain("公司 SSO");
+    expect(html.indexOf("其他登录方式")).toBeLessThan(html.indexOf("Google 账号"));
+    expect(html.indexOf("公司 SSO")).toBeLessThan(html.indexOf("使用通行密钥登录"));
+  });
 });

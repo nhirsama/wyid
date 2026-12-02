@@ -9,6 +9,7 @@ import type { Account, Device, PublicConfig } from "@/lib/account/types";
 import { passwordHint, passwordMeetsPolicy, passwordUnmetHint, usernameSchema } from "@/lib/auth";
 import { AuthenticationSettings } from "./authentication-settings";
 import { AvatarSettings } from "./avatar-settings";
+import { IdentityProviderSettings } from "./idp-settings";
 import { Field, Loading, Modal, Notice, Panel, Password, Submit, TaskNotice, Title, formValue, formatDate, useTask } from "./ui";
 
 function Profile({ account, onAccount }: { account: Account; onAccount: (value: Account) => void }) {
@@ -151,7 +152,9 @@ function Profile({ account, onAccount }: { account: Account; onAccount: (value: 
       <form method="post" className="form" onSubmit={e => {
         e.preventDefault();
         const form = e.currentTarget;
-        const data = { email: formValue(form, "email"), password: formValue(form, "password") };
+        const data = account.hasPassword === false
+          ? { email: formValue(form, "email") }
+          : { email: formValue(form, "email"), password: formValue(form, "password") };
         emailTask.run(async () => {
           const result = await post<{ userId: string; account: Account }>("/me/email", data);
           setVerificationUserId(result.userId);
@@ -162,7 +165,7 @@ function Profile({ account, onAccount }: { account: Account; onAccount: (value: 
       }}>
         <fieldset disabled={emailTask.busy} className="form-fieldset">
           <Field label={account.emailVerified ? "新邮箱" : "邮箱"}><input name="email" type="email" autoComplete="email" defaultValue={account.emailVerified ? "" : account.email} required /></Field>
-          <Field label="当前登录密码"><Password /></Field>
+          {account.hasPassword !== false && <Field label="当前登录密码"><Password /></Field>}
         </fieldset>
         <div className="form-actions">
           <button type="button" className="small-button" disabled={emailTask.busy} onClick={closeEmailModal}>取消</button>
@@ -173,11 +176,13 @@ function Profile({ account, onAccount }: { account: Account; onAccount: (value: 
   </>;
 }
 
-function Security({ config }: { config: PublicConfig }) {
+function Security({ config, account, onAccount }: { config: PublicConfig; account: Account; onAccount: (value: Account) => void }) {
   const passwordTask = useTask();
   const [passwordModal, setPasswordModal] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [passwordSuccess, setPasswordSuccess] = useState("");
+  const [idpRefreshKey, setIdpRefreshKey] = useState(0);
+  const hasPassword = account.hasPassword !== false;
   const policy = config.passwordPolicy
     ? { minLength: config.passwordPolicy.minLength, uppercase: config.passwordPolicy.hasUppercase, lowercase: config.passwordPolicy.hasLowercase, number: config.passwordPolicy.hasNumber, symbol: config.passwordPolicy.hasSymbol }
     : null;
@@ -197,17 +202,25 @@ function Security({ config }: { config: PublicConfig }) {
       <div className="setting-row">
         <div>
           <h3>密码</h3>
-          <p>••••••••</p>
+          <p>{hasPassword ? "••••••••" : "未设置"}</p>
         </div>
-        <button type="button" className="small-button" onClick={openPasswordModal}>修改</button>
+        <button type="button" className="small-button" onClick={openPasswordModal}>{hasPassword ? "修改" : "设置"}</button>
       </div>
     </Panel>}
-    <Modal open={passwordModal} onClose={closePasswordModal} title="修改密码" description="验证当前密码后设置新密码。" busy={passwordTask.busy}>
+    <Modal
+      open={passwordModal}
+      onClose={closePasswordModal}
+      title={hasPassword ? "修改密码" : "设置密码"}
+      description={hasPassword ? "验证当前密码后设置新密码。" : "设置后可使用用户名和密码登录此账号。"}
+      busy={passwordTask.busy}
+    >
       <TaskNotice task={passwordTask} />
       <form method="post" className="form" onSubmit={e => {
         e.preventDefault();
         const form = e.currentTarget;
-        const data = { currentPassword: formValue(form, "currentPassword"), password: newPassword };
+        const data = hasPassword
+          ? { currentPassword: formValue(form, "currentPassword"), password: newPassword }
+          : { password: newPassword };
         if (policy && !passwordMeetsPolicy(data.password, policy)) {
           passwordTask.run(async () => { throw new Error(`密码不符合要求：${passwordHint(policy)}。`); });
           return;
@@ -217,25 +230,29 @@ function Security({ config }: { config: PublicConfig }) {
           return;
         }
         passwordTask.run(async () => {
-          await post("/me/password", data);
+          const result = await post<{ updated: boolean; account?: Account }>("/me/password", data);
+          if (result.account) onAccount(result.account);
+          else if (!hasPassword) onAccount({ ...account, hasPassword: true });
+          if (!hasPassword) setIdpRefreshKey(value => value + 1);
           form.reset();
           setNewPassword("");
-          setPasswordSuccess("密码已更新。");
+          setPasswordSuccess(hasPassword ? "密码已更新。" : "密码已设置。");
           setPasswordModal(false);
         });
       }}>
         <fieldset disabled={passwordTask.busy} className="form-fieldset">
-          <Field label="当前密码"><Password name="currentPassword" /></Field>
-          <Field label="新密码" hint={policy ? passwordUnmetHint(newPassword, policy) : undefined}><Password value={newPassword} onChange={e => setNewPassword(e.target.value)} autoComplete="new-password" /></Field>
-          <Field label="确认新密码"><Password name="confirm" autoComplete="new-password" /></Field>
+          {hasPassword && <Field label="当前密码"><Password name="currentPassword" /></Field>}
+          <Field label={hasPassword ? "新密码" : "密码"} hint={policy ? passwordUnmetHint(newPassword, policy) : undefined}><Password value={newPassword} onChange={e => setNewPassword(e.target.value)} autoComplete="new-password" /></Field>
+          <Field label={hasPassword ? "确认新密码" : "确认密码"}><Password name="confirm" autoComplete="new-password" /></Field>
         </fieldset>
-        <div className="form-links"><Link href="/forgot-password" className="text-link">找回密码</Link></div>
+        {hasPassword && <div className="form-links"><Link href="/forgot-password" className="text-link">找回密码</Link></div>}
         <div className="form-actions">
           <button type="button" className="small-button" disabled={passwordTask.busy} onClick={closePasswordModal}>取消</button>
-          <Submit busy={passwordTask.busy}>更新密码</Submit>
+          <Submit busy={passwordTask.busy}>{hasPassword ? "更新密码" : "保存密码"}</Submit>
         </div>
       </form>
     </Modal>
+    <IdentityProviderSettings refreshKey={idpRefreshKey} />
     <AuthenticationSettings />
   </>;
 }
@@ -253,5 +270,5 @@ function Devices() {
 
 export function SettingsView({ route, account, onAccount, config }: { route: string; account: Account; onAccount: (value: Account) => void; config: PublicConfig }) {
   const tab = route.endsWith("/security") ? "security" : route.endsWith("/devices") ? "devices" : "profile";
-  return <><Title title="账号设置" /><nav className="tabs" aria-label="账号设置">{[["profile", "个人资料"], ["security", "密码与验证方式"], ["devices", "登录设备"]].map(([id, label]) => <Link key={id} className={tab === id ? "selected" : ""} aria-current={tab === id ? "page" : undefined} href={`/settings/${id}`}>{label}</Link>)}</nav>{tab === "profile" ? <Profile account={account} onAccount={onAccount} /> : tab === "security" ? <Security config={config} /> : <Devices />}</>;
+  return <><Title title="账号设置" /><nav className="tabs" aria-label="账号设置">{[["profile", "个人资料"], ["security", "密码与验证方式"], ["devices", "登录设备"]].map(([id, label]) => <Link key={id} className={tab === id ? "selected" : ""} aria-current={tab === id ? "page" : undefined} href={`/settings/${id}`}>{label}</Link>)}</nav>{tab === "profile" ? <Profile account={account} onAccount={onAccount} /> : tab === "security" ? <Security config={config} account={account} onAccount={onAccount} /> : <Devices />}</>;
 }

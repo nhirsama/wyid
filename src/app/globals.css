@@ -107,6 +107,10 @@ h1, p { overflow-wrap: anywhere; }
 .form-actions > button { flex: 1; }
 .consent-actions { margin-top: 3px; }
 .auth-methods { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; }
+.idp-methods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.idp-button { width: 100%; min-width: 0; padding: 10px 14px; }
+.idp-button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.idp-methods > .idp-button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .notice { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 20px; border: 1px solid #dce6f4; border-radius: 8px; padding: 12px 14px; background: #f4f8fd; color: #4d6a91; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
 .notice>svg { margin-top: 3px; }
 .notice>div { min-width: 0; }
@@ -150,6 +154,7 @@ h1, p { overflow-wrap: anywhere; }
   .auth-card { padding: 25px 20px; }
   .auth-heading h1 { font-size: 22px; }
   .auth-brand span { font-size: 22px; }
+  .idp-methods { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }

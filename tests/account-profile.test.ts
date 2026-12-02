@@ -1,9 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { identityFixture } from "./fixtures/account";
-const mocks = vi.hoisted(() => ({ userClients: vi.fn(), profile: vi.fn(), email: vi.fn(), password: vi.fn(), user: vi.fn(), session: vi.fn(), update: vi.fn(), write: vi.fn(), pending: vi.fn(), clearAuth: vi.fn(), clearPending: vi.fn(), clearGrant: vi.fn() }));
+const mocks = vi.hoisted(() => ({ userClients: vi.fn(), servicePassword: vi.fn(), profile: vi.fn(), email: vi.fn(), password: vi.fn(), user: vi.fn(), session: vi.fn(), update: vi.fn(), write: vi.fn(), pending: vi.fn(), clearAuth: vi.fn(), clearPending: vi.fn(), clearGrant: vi.fn() }));
 vi.mock("@/server/config", () => ({ getConfig: () => ({ appUrl: "https://login.example.com" }) }));
-vi.mock("@/server/zitadel/sdk", () => ({ getUserClients: mocks.userClients }));
+vi.mock("@/server/zitadel/sdk", () => ({ getUserClients: mocks.userClients, getClients: () => ({ user: { setPassword: mocks.servicePassword } }) }));
 vi.mock("@/server/zitadel/service", () => ({ zitadel: { user: mocks.user, session: mocks.session, updateSession: mocks.update } }));
 vi.mock("@/server/account/factors", () => ({ persistRotation: async (identity: ReturnType<typeof identityFixture>, result: { sessionToken: string }) => { identity.ref.sessionToken = result.sessionToken; await mocks.write(identity.ref); } }));
 vi.mock("@/server/session", () => ({ writePendingSession: mocks.pending, clearAuthenticatedSession: mocks.clearAuth, clearPendingSession: mocks.clearPending, clearAccountGrant: mocks.clearGrant }));
@@ -71,4 +71,26 @@ it("enforces the live password policy and uses native current-password verificat
   expect(mocks.password).not.toHaveBeenCalled();
   await updatePassword(identityFixture(), { currentPassword: "current", password: "NewPassword123" });
   expect(mocks.password).toHaveBeenCalledWith({ userId: "user", newPassword: { password: "NewPassword123", changeRequired: false }, verification: { case: "currentPassword", value: "current" } });
+});
+it("supports passwordless accounts for setting initial password, changing email, and saving incomplete profiles", async () => {
+  const passwordless = identityFixture();
+  passwordless.state.session.factors!.password = undefined;
+  passwordless.state.session.factors!.intent = { $typeName: "zitadel.session.v2.IntentFactor", verifiedAt: { $typeName: "google.protobuf.Timestamp", seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 } };
+  if (passwordless.state.user.type.case === "human") {
+    passwordless.state.user.type.value.passwordChanged = undefined;
+    passwordless.state.user.type.value.profile!.givenName = "";
+    passwordless.state.user.type.value.profile!.familyName = "";
+  }
+  expect(accountProfile(passwordless.state.user, passwordless.state.session).hasPassword).toBe(false);
+
+  await updateProfile(passwordless, { displayName: "GitHub User", preferredLanguage: "zh-CN" });
+  expect(mocks.profile).toHaveBeenCalledWith(expect.objectContaining({ profile: expect.objectContaining({ givenName: "GitHub User", familyName: "GitHub User", displayName: "GitHub User" }) }));
+
+  await updateEmail(passwordless, { email: "updated@example.com" });
+  expect(mocks.update).not.toHaveBeenCalled();
+  expect(mocks.email).toHaveBeenCalledWith(expect.objectContaining({ userId: "user", email: "updated@example.com" }));
+
+  const result = await updatePassword(passwordless, { password: "NewPassword123" });
+  expect(mocks.servicePassword).toHaveBeenCalledWith({ userId: "user", newPassword: { password: "NewPassword123", changeRequired: false } });
+  expect(result).toMatchObject({ updated: true, account: { hasPassword: true } });
 });

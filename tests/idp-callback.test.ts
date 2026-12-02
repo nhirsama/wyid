@@ -37,6 +37,12 @@ describe("identity-provider callback redirects", () => {
     expect(response.headers.get("location")).toBe("https://app.example.com/callback?code=opaque");
   });
 
+  it("passes the intent ID and token sent by ZITADEL to the login action", async () => {
+    mocks.complete.mockResolvedValue({ ok: true, redirect: "/account" });
+    await GET(callback("&id=intent-1&token=token-1&user=ignored"));
+    expect(mocks.complete).toHaveBeenCalledExactlyOnceWith({ state, idpIntentId: "intent-1", idpIntentToken: "token-1" });
+  });
+
   it.each(["", "&failed=1"])("does not resume website B or clear its cookie when a stale website A callback arrives (%s)", async query => {
     mocks.pending.mockResolvedValue({ authRequestId: "V2_website_b", idpState: "11111111-1111-4111-8111-111111111111" });
     mocks.complete.mockResolvedValue({ ok: false, message: "身份提供方登录状态无效，请重新开始。" });

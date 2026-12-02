@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { IdentityProviderInfo } from "./idp";
 
 export const usernamePattern = /^[A-Za-z0-9-]+$/;
 export const usernameSchema = z
@@ -38,7 +39,7 @@ export type LoginPolicy = {
   password: boolean; registration: boolean; passwordReset: boolean; passkey: boolean;
   forceMfa: boolean; forceMfaLocalOnly: boolean; factors: Factor[]; userVerifiedKey: boolean;
   passwordLifetimeMs?: number; externalLoginLifetimeMs?: number; secondFactorLifetimeMs?: number; multiFactorLifetimeMs?: number;
-  passwordPolicy: PasswordPolicy; identityProviders: { id: string; name: string; creationAllowed: boolean; autoCreation: boolean }[];
+  passwordPolicy: PasswordPolicy; identityProviders: IdentityProviderInfo[];
 };
 export function canRegisterWithPassword(policy: Pick<LoginPolicy, "registration" | "password">) {
   return policy.registration === true && policy.password === true;

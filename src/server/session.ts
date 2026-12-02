@@ -26,6 +26,17 @@ const accountGrantSchema = z.object({
 });
 export type AccountGrant = z.infer<typeof accountGrantSchema>;
 
+const idpLinkGrantSchema = z.object({
+  state: z.string().uuid(),
+  idpId: z.string().min(1).max(1024),
+  organizationId: z.string().max(1024),
+  userId: z.string().min(1).max(1024),
+  sessionId: z.string().min(1).max(1024),
+  createdAt: z.number().finite().nonnegative(),
+  expiresAt: z.number().finite().positive(),
+});
+export type IdpLinkGrant = z.infer<typeof idpLinkGrantSchema>;
+
 /** Narrow continuation authority, never authentication proof or a portal grant. */
 export async function writeAccountGrant(input: AccountGrant) {
   const { key, secure, issuer } = options();
@@ -47,6 +58,28 @@ export async function readAccountGrant(): Promise<AccountGrant | null> {
 export async function clearAccountGrant() {
   const { secure } = options();
   (await cookies()).set(secure ? "__Host-wyid-account-check" : "wyid-account-check", "", { httpOnly: true, secure, sameSite: "strict", path: "/", maxAge: 0 });
+}
+
+export async function writeIdpLinkGrant(input: IdpLinkGrant) {
+  const { key, secure, issuer } = options();
+  const payload = idpLinkGrantSchema.parse(input);
+  const token = await new EncryptJWT(payload).setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+    .setIssuer(issuer).setAudience("wyid:account-idp-link").setIssuedAt().setExpirationTime(payload.expiresAt / 1000).encrypt(key);
+  (await cookies()).set(secure ? "__Host-wyid-idp-link" : "wyid-idp-link", token, { httpOnly: true, secure, sameSite: "lax", path: "/", expires: new Date(payload.expiresAt) });
+}
+export async function readIdpLinkGrant(): Promise<IdpLinkGrant | null> {
+  const { key, secure, issuer } = options();
+  const token = (await cookies()).get(secure ? "__Host-wyid-idp-link" : "wyid-idp-link")?.value;
+  if (!token) return null;
+  try {
+    const { payload } = await jwtDecrypt(token, key, { issuer, audience: "wyid:account-idp-link", keyManagementAlgorithms: ["dir"], contentEncryptionAlgorithms: ["A256GCM"] });
+    const grant = idpLinkGrantSchema.parse(payload);
+    return grant.expiresAt > Date.now() && grant.createdAt <= Date.now() ? grant : null;
+  } catch { return null; }
+}
+export async function clearIdpLinkGrant() {
+  const { secure } = options();
+  (await cookies()).set(secure ? "__Host-wyid-idp-link" : "wyid-idp-link", "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
 }
 
 function options() {

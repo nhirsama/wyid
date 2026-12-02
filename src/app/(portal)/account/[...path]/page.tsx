@@ -21,5 +21,5 @@ export default async function AccountPortalPage({ params }: { params: Promise<{ 
     if (!(error instanceof AccountError)) throw error;
     redirectToApp(error.code === "authentication_incomplete" ? "/account" : "/login");
   }
-  return <AccountPortal key={`${identity.ref.userId}:${identity.ref.sessionId}`} route={route} initialAccount={accountProfile(identity.state.user)} config={accountConfig(identity.state)} />;
+  return <AccountPortal key={`${identity.ref.userId}:${identity.ref.sessionId}`} route={route} initialAccount={accountProfile(identity.state.user, identity.state.session)} config={accountConfig(identity.state)} />;
 }

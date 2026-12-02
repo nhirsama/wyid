@@ -36,7 +36,7 @@ describe("IDP registration confirmation uses live backend state", () => {
     expect(html).not.toContain("intent-token");
     expect(mocks.organization).toHaveBeenCalledWith("V2_test");
     expect(mocks.policy).toHaveBeenCalledWith("org-id");
-    expect(mocks.retrieve).toHaveBeenCalledWith("intent-id", "intent-token");
+    expect(mocks.retrieve).toHaveBeenCalledWith("intent-id", "intent-token", "org-id");
   });
 
   it.each(["disabled provider", "disabled creation", "changed organization", "wrong provider", "expired intent", "legacy cookie"])("does not render an actionable form for %s", async reason => {

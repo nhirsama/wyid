@@ -19,10 +19,14 @@ export async function accountIdentity(allowFactorCheck = false): Promise<Identit
   return { ref, state, organizationId };
 }
 
-export function accountProfile(user: AuthenticationState["user"]): Account {
+export function userHasPassword(user: AuthenticationState["user"], session?: AuthenticationState["session"]) {
+  return user.type.case === "human" && Boolean(user.type.value.passwordChanged || session?.factors?.password?.verifiedAt);
+}
+
+export function accountProfile(user: AuthenticationState["user"], session?: AuthenticationState["session"]): Account {
   if (user.type.case !== "human") throw new Error("Expected human account");
   const { profile, email } = user.type.value;
-  return { id: user.userId, username: user.username || user.preferredLoginName, displayName: profile?.displayName || user.username, givenName: profile?.givenName || "", familyName: profile?.familyName || "", email: email?.email || "", emailVerified: email?.isVerified === true, preferredLanguage: profile?.preferredLanguage || "zh-CN", avatarUrl: profile?.avatarUrl || undefined };
+  return { id: user.userId, username: user.username || user.preferredLoginName, displayName: profile?.displayName || user.username, givenName: profile?.givenName || "", familyName: profile?.familyName || "", email: email?.email || "", emailVerified: email?.isVerified === true, preferredLanguage: profile?.preferredLanguage || "zh-CN", avatarUrl: profile?.avatarUrl || undefined, hasPassword: userHasPassword(user, session) };
 }
 
 export function issuerOrigin() {

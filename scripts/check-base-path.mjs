@@ -12,7 +12,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { GetLoginSettingsResponseSchema, GetPasswordComplexitySettingsResponseSchema } from "@zitadel/proto/zitadel/settings/v2/settings_service_pb.js";
 import { GetAuthRequestRequestSchema, GetAuthRequestResponseSchema } from "@zitadel/proto/zitadel/oidc/v2/oidc_service_pb.js";
 import { CreateSessionResponseSchema, GetSessionResponseSchema, ListSessionsResponseSchema } from "@zitadel/proto/zitadel/session/v2/session_service_pb.js";
-import { GetUserByIDResponseSchema, ListAuthenticationFactorsResponseSchema, ListPasskeysResponseSchema, UpdateHumanUserResponseSchema } from "@zitadel/proto/zitadel/user/v2/user_service_pb.js";
+import { GetUserByIDResponseSchema, ListAuthenticationFactorsResponseSchema, ListIDPLinksResponseSchema, ListPasskeysResponseSchema, UpdateHumanUserResponseSchema } from "@zitadel/proto/zitadel/user/v2/user_service_pb.js";
 import { ListUserMembershipsResponseSchema, ListAppsResponseSchema, GetAppByIDResponseSchema } from "@zitadel/proto/zitadel/management_pb.js";
 
 const fixtureUser = { userId: "fixture-user", username: "fixture-user", details: { resourceOwner: "fixture-org" }, type: { case: "human", value: { profile: { givenName: "Fixture", familyName: "User", displayName: "Portal Fixture", preferredLanguage: "zh-CN" }, email: { email: "fixture@example.test", isVerified: true } } } };
@@ -102,6 +102,8 @@ upstream.on("stream", (stream, headers) => {
       schema = ListAuthenticationFactorsResponseSchema; value = { result: [] };
     } else if (path.endsWith("/ListPasskeys")) {
       schema = ListPasskeysResponseSchema; value = { result: [] };
+    } else if (path.endsWith("/ListIDPLinks")) {
+      schema = ListIDPLinksResponseSchema; value = { result: [] };
     } else if (path.endsWith("/ListUserMemberships")) {
       schema = ListUserMembershipsResponseSchema; value = { result: [{ userId: "fixture-user", details: { resourceOwner: "fixture-org" }, roles: ["PROJECT_OWNER"], type: { case: "projectId", value: "fixture-project" } }] };
     } else if (path.endsWith("/ListApps")) {
@@ -294,7 +296,7 @@ async function checkDeployment(basePath, apiPort) {
         if (target && /\/_next\//.test(target.pathname)) resources.set(target.href, target);
       }
     }
-    for (const [route, field] of [["/me", "account"], ["/me/methods", "methods"], ["/me/sessions", "devices"], ["/apps", "applications"], ["/apps/fixture-project:fixture-app", "application"]]) {
+    for (const [route, field] of [["/me", "account"], ["/me/methods", "methods"], ["/me/idps", "links"], ["/me/sessions", "devices"], ["/apps", "applications"], ["/apps/fixture-project:fixture-app", "application"]]) {
       const response = await fetchLocal(`${origin}${basePath}/api/account${route}`, { headers: accountHeaders });
       assert.equal(response.status, 200, `${route}: authenticated API failed\n${log}`);
       const data = await response.json();

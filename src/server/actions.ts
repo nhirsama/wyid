@@ -16,7 +16,7 @@ import { redirectToApp } from "./redirect";
 import { consentToken, matchesConsentToken } from "./consent";
 import { readPasskeyAccount, writePasskeyAccount } from "./passkey-account";
 import { classifyCallbackError } from "./zitadel/errors";
-import { inspectIdentityProvider } from "./identity-provider";
+import { inspectIdentityProvider, tryAutoLinkIdentityProvider } from "./identity-provider";
 
 const contextSchema = z.object({ authRequestId: z.string().min(1).max(1024).optional(), userId: z.string().min(1).max(1024).optional(), loginHint: z.string().trim().max(320).optional() });
 function context(raw: AuthContext) { return contextSchema.parse(raw); }
@@ -498,7 +498,7 @@ export async function chooseIdentityProvider(raw: unknown, rawContext: AuthConte
     const policy = await zitadel.policy(organizationId);
     if (!policy.identityProviders.some(item => item.id === id)) throw new AuthError("此登录方式当前不可用。");
     const state = crypto.randomUUID();
-    const response = await zitadel.startIdp(id, state);
+    const response = await zitadel.startIdp(id, state, "/idp/callback", organizationId);
     const next = response.nextStep;
     let result: ActionResult;
     if (next.case === "authUrl") result = { ok: true, redirect: next.value };
@@ -527,8 +527,9 @@ export async function completeIdentityProvider(raw: unknown): Promise<ActionResu
     const input = z.object({ idpIntentId: z.string().min(1).max(1024), idpIntentToken: z.string().min(1).max(4096), state: z.string().uuid() }).parse(raw);
     const pending = await readPendingSession();
     if (!pending?.idpState || pending.idpState !== input.state) throw new AuthError("身份提供方登录状态无效，请重新开始。");
-    const { policy, provider, result } = await inspectIdentityProvider(pending, input);
+    const { policy, provider, result, organizationId } = await inspectIdentityProvider(pending, input);
     let userId = result.userId;
+    if (!userId) userId = await tryAutoLinkIdentityProvider(provider, result, organizationId);
     if (!userId && result.addHumanUser && provider.creationAllowed && provider.autoCreation) userId = (await zitadel.registerIdpUser(result.addHumanUser)).userId;
     else if (!userId && result.addHumanUser && provider.creationAllowed) {
       await writePendingSession({ ...pending, idpIntentId: input.idpIntentId, idpIntentToken: input.idpIntentToken });

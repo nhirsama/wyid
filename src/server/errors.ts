@@ -16,7 +16,7 @@ export function actionError(error: unknown, context?: { rpc: string; actor: stri
   const requestId = randomUUID();
   const grpcCode = error && typeof error === "object" && "code" in error ? error.code : undefined;
   const callbackFailure = classifyCallbackError(error);
-  const zitadelErrorId = context && error instanceof ConnectError
+  const zitadelErrorId = error instanceof ConnectError
     ? error.findDetails(ErrorDetailSchema).find(detail => /^[A-Z]{2,16}-[A-Za-z0-9]{1,16}$/.test(detail.id))?.id
     : undefined;
   // 不记录完整 SDK 错误对象，它可能包含请求、密码、验证码和凭据。

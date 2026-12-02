@@ -537,7 +537,7 @@ describe("ZITADEL server actions", () => {
     mocks.policy.mockResolvedValue({ ...policy, identityProviders: [{ id: "idp", name: "Example IDP", creationAllowed: true, autoCreation: false }] });
     const result = await chooseIdentityProvider({ id: "idp" }, context);
     expect(result).toEqual({ ok: true, redirect: "https://provider.example.com/authorize" });
-    expect(mocks.startIdp).toHaveBeenCalledWith("idp", expect.any(String));
+    expect(mocks.startIdp).toHaveBeenCalledWith("idp", expect.any(String), "/idp/callback", "org-id");
     expect(mocks.writePendingSession).toHaveBeenCalledWith(expect.objectContaining(idpBinding));
     const pending = mocks.writePendingSession.mock.calls[0][0];
     expect(pending).not.toHaveProperty("idpCreationAllowed");
@@ -657,7 +657,7 @@ describe("identity-provider boundaries use live backend policy and intent data",
   it.each(entries)("rejects new account creation after it is disabled during %s", async entry => {
     mocks.policy.mockResolvedValue({ ...policy, identityProviders: [{ ...idp, creationAllowed: false, autoCreation: true }] });
     expect((await enter(entry)).ok).toBe(false);
-    expect(mocks.retrieveIdp).toHaveBeenCalledWith("intent-id", "intent-token");
+    expect(mocks.retrieveIdp).toHaveBeenCalledWith("intent-id", "intent-token", "org-id");
     expect(mocks.registerIdpUser).not.toHaveBeenCalled();
     expect(mocks.createSession).not.toHaveBeenCalled();
   });

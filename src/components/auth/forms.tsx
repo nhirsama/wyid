@@ -9,7 +9,9 @@ import {
   type ForgotPasswordInput, type LoginInput, type RegisterInput, type ResetPasswordInput, type VerifyEmailInput,
 } from "@/lib/auth";
 import { loginWithPasskey } from "@/lib/passkey-login";
+import { identityProviderLabel } from "@/lib/idp";
 import { AppLink } from "@/components/ui/app-link";
+import { IdentityProviderIcon } from "@/components/auth/idp-icon";
 import { chooseIdentityProvider, login, register, requestPasswordReset, resendEmail, resetPassword, verifyEmail } from "@/server/actions";
 import { Feedback, Field, Notice, Submit, useAuthAction, useCooldown } from "@/components/ui/form";
 
@@ -51,10 +53,19 @@ export function LoginForm({ context, policy }: Props) {
     {(hasAlternatives || (action.result?.ok && action.result.form)) && <div className="auth-methods">
       {webauthn.error && <div className="form-feedback"><Notice kind="error">{webauthn.error}</Notice></div>}
       {webauthn.message && <div className="form-feedback"><Notice kind="success">{webauthn.message}</Notice></div>}
+      {policy.identityProviders.length > 0 && <div className="idp-methods">
+        {policy.identityProviders.map(provider => {
+          const label = identityProviderLabel(provider);
+          return <button type="button" key={provider.id} className="button secondary-button idp-button" disabled={action.pending || webauthn.pending}
+            aria-label={`使用 ${label} 登录`}
+            onClick={() => action.run(() => chooseIdentityProvider({ id: provider.id }, context))}>
+            <IdentityProviderIcon type={provider.type} size={18} />
+            <span>{label}</span>
+          </button>;
+        })}
+      </div>}
       {policy.passkey && <button type="button" className="button secondary-button wide" disabled={webauthn.pending || action.pending}
         onClick={() => webauthn.begin(form.getValues("loginName"))}><Fingerprint size={20} aria-hidden="true" />使用通行密钥登录</button>}
-      {policy.identityProviders.map(provider => <button type="button" key={provider.id} className="button secondary-button wide" disabled={action.pending || webauthn.pending}
-        onClick={() => action.run(() => chooseIdentityProvider({ id: provider.id }, context))}>使用 {provider.name} 登录<ArrowRight size={16} aria-hidden="true" /></button>)}
       {action.result?.ok && action.result.form && <form method="post" action={action.result.form.action} className="form">
         {Object.entries(action.result.form.fields).map(([name, value]) => <input type="hidden" key={name} name={name} value={value} />)}
         <Submit pending={false}>继续身份提供方登录</Submit>

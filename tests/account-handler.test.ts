@@ -2,14 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { ErrorDetailSchema } from "@zitadel/proto/zitadel/message_pb.js";
 import { identityFixture } from "./fixtures/account";
-const mocks = vi.hoisted(() => ({ identity: vi.fn(), profile: vi.fn(), username: vi.fn(), upload: vi.fn(), devices: vi.fn(), revoke: vi.fn(), check: vi.fn(), methods: vi.fn(), clearSession: vi.fn(), clearGrant: vi.fn(), clearPending: vi.fn(), readSession: vi.fn(), deleteSession: vi.fn() }));
+const mocks = vi.hoisted(() => ({ identity: vi.fn(), profile: vi.fn(), username: vi.fn(), upload: vi.fn(), devices: vi.fn(), revoke: vi.fn(), check: vi.fn(), methods: vi.fn(), idps: vi.fn(), startIdp: vi.fn(), removeIdp: vi.fn(), clearSession: vi.fn(), clearGrant: vi.fn(), clearIdpGrant: vi.fn(), clearPending: vi.fn(), readSession: vi.fn(), deleteSession: vi.fn() }));
 const rpc = vi.hoisted(() => ({ listUserMemberships: vi.fn(), addProject: vi.fn(), addProjectMember: vi.fn(), addOIDCApp: vi.fn(), listApps: vi.fn() }));
 vi.mock("@/server/account/identity", async importOriginal => ({ ...await importOriginal<typeof import("@/server/account/identity")>(), accountIdentity: mocks.identity }));
 vi.mock("@/server/config", async importOriginal => ({ ...await importOriginal<typeof import("@/server/config")>(), getConfig: () => ({ appUrl: "https://login.example.com" }) }));
 vi.mock("@/server/account/profile", () => ({ updateProfile: mocks.profile, updateUsername: mocks.username, updateEmail: vi.fn(), updatePassword: vi.fn(), uploadAvatar: mocks.upload, removeAvatar: vi.fn() }));
 vi.mock("@/server/account/devices", () => ({ devices: mocks.devices, revokeDevice: mocks.revoke }));
 vi.mock("@/server/account/factors", () => ({ authenticationMethods: mocks.methods, checkFactor: mocks.check, sendCheck: vi.fn(), finishKey: vi.fn(), startKey: vi.fn(), startTotp: vi.fn(), confirmTotp: vi.fn(), addOtp: vi.fn(), startPhone: vi.fn(), confirmPhone: vi.fn(), removeFactor: vi.fn() }));
-vi.mock("@/server/session", () => ({ clearAuthenticatedSession: mocks.clearSession, clearAccountGrant: mocks.clearGrant, clearPendingSession: mocks.clearPending, readAuthenticatedSession: mocks.readSession }));
+vi.mock("@/server/account/idps", () => ({ listAccountIdentityProviders: mocks.idps, startAccountIdpLink: mocks.startIdp, removeAccountIdpLink: mocks.removeIdp }));
+vi.mock("@/server/session", () => ({ clearAuthenticatedSession: mocks.clearSession, clearAccountGrant: mocks.clearGrant, clearIdpLinkGrant: mocks.clearIdpGrant, clearPendingSession: mocks.clearPending, readAuthenticatedSession: mocks.readSession }));
 vi.mock("@/server/zitadel/service", () => ({ zitadel: { deleteSession: mocks.deleteSession } }));
 vi.mock("@/server/zitadel/sdk", () => ({
   getOrganizationClients: () => ({ management: { listUserMemberships: rpc.listUserMemberships, addProject: rpc.addProject, addProjectMember: rpc.addProjectMember } }),
@@ -95,6 +96,22 @@ describe("account HTTP boundary", () => {
   it("clears credentials on logout even if upstream session deletion fails", async () => {
     mocks.readSession.mockResolvedValue(identityFixture().ref); mocks.deleteSession.mockRejectedValue(new Error("expired"));
     expect((await handle("/logout", "POST")).status).toBe(200);
-    expect(mocks.clearSession).toHaveBeenCalled(); expect(mocks.clearGrant).toHaveBeenCalled(); expect(mocks.clearPending).toHaveBeenCalled();
+    expect(mocks.clearSession).toHaveBeenCalled(); expect(mocks.clearGrant).toHaveBeenCalled(); expect(mocks.clearIdpGrant).toHaveBeenCalled(); expect(mocks.clearPending).toHaveBeenCalled();
+  });
+  it("routes identity provider list, start, and unlink requests behind authenticated checks", async () => {
+    mocks.idps.mockResolvedValueOnce({ providers: [], links: [], canUnlink: true });
+    expect((await handle("/me/idps")).status).toBe(200);
+    expect(mocks.idps).toHaveBeenCalledTimes(1);
+
+    mocks.startIdp.mockResolvedValueOnce({ url: "https://idp.example.com/auth" });
+    const started = await handle("/me/idps/start", "POST", { idpId: "idp-google" });
+    expect(started.status).toBe(200);
+    expect(await started.json()).toEqual({ url: "https://idp.example.com/auth" });
+    expect(mocks.startIdp).toHaveBeenCalledWith(expect.anything(), "idp-google");
+
+    mocks.removeIdp.mockResolvedValueOnce({ removed: true });
+    const removed = await handle("/me/idps", "DELETE", { idpId: "idp-google", linkedUserId: "sub-1" });
+    expect(removed.status).toBe(200);
+    expect(mocks.removeIdp).toHaveBeenCalledWith(expect.anything(), { idpId: "idp-google", linkedUserId: "sub-1" });
   });
 });

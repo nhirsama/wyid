@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { completeIdentityProvider } from "@/server/actions";
 import { clearPendingSession, readPendingSession } from "@/server/session";
 import { getConfig } from "@/server/config";
+import { readIdpCallbackIntent } from "@/server/idp-callback";
 import { siteUrl } from "@/lib/paths";
 
 function idpErrorCode(message?: string) {
@@ -25,8 +26,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(login);
   }
   const result = await completeIdentityProvider({
-    idpIntentId: params.get("idp_intent_id") || params.get("idpIntentId") || "",
-    idpIntentToken: params.get("idp_intent_token") || params.get("idpIntentToken") || "",
+    ...readIdpCallbackIntent(params),
     state,
   });
   if (!result.ok) {
