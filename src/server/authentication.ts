@@ -64,7 +64,11 @@ export function authenticationStep(session: Session, user: User, policy: LoginPo
 }
 
 export function requiresFreshLogin(request?: AuthRequest) {
-  return !!request && (request.prompt.some(prompt => [Prompt.LOGIN, Prompt.SELECT_ACCOUNT, Prompt.CREATE].includes(prompt)) ||
+  // select_account asks the user to choose an account; it does not require
+  // credentials to be re-entered. This application has one authenticated
+  // account cookie, so after the user returns we can continue with that live
+  // session. prompt=login/create still require an interactive fresh login.
+  return !!request && (request.prompt.some(prompt => [Prompt.LOGIN, Prompt.CREATE].includes(prompt)) ||
     request.maxAge !== undefined && request.maxAge.seconds === 0n && request.maxAge.nanos === 0);
 }
 

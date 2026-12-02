@@ -226,13 +226,21 @@ describe("reuse of live ZITADEL login sessions", () => {
   });
 
   it.each([
-    { prompt: [Prompt.LOGIN] }, { prompt: [Prompt.SELECT_ACCOUNT] }, { maxAge: { seconds: 0n, nanos: 0 } },
+    { prompt: [Prompt.LOGIN] }, { prompt: [Prompt.CREATE] }, { maxAge: { seconds: 0n, nanos: 0 } },
   ])("never reuses a session when a fresh login is requested (case %#)", async overrides => {
     mocks.authRequest.mockResolvedValue({ ...authorization, ...overrides });
     expect(await resumeLogin(context)).toEqual({ ok: true, redirect: "/login?authRequest=V2_test" });
     expect(mocks.clearAuthenticatedSession).toHaveBeenCalled();
     expect(mocks.session).not.toHaveBeenCalled();
     expectNoAuthentication();
+  });
+
+  it("reuses the verified session when the request asks to select an account", async () => {
+    mocks.authRequest.mockResolvedValue({ ...authorization, prompt: [Prompt.SELECT_ACCOUNT] });
+    expect(await resumeLogin(context)).toEqual({ ok: true, redirect: "https://app.example.com/callback?code=opaque" });
+    expect(mocks.session).toHaveBeenCalledWith(expect.objectContaining({ sessionId: remembered.sessionId }));
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expect(mocks.callback).toHaveBeenCalledWith("V2_test", { sessionId: remembered.sessionId, sessionToken: remembered.sessionToken });
   });
 
   it.each(["password policy", "max_age"])("requires login again after the %s deadline", async reason => {

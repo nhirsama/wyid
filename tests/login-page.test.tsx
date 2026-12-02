@@ -102,7 +102,7 @@ describe("login presentation is independent of the authorization entry point", (
   });
 
   it.each([
-    { prompt: [Prompt.LOGIN] }, { prompt: [Prompt.SELECT_ACCOUNT] }, { prompt: [Prompt.CREATE] }, { maxAge: { seconds: 0n } },
+    { prompt: [Prompt.LOGIN] }, { prompt: [Prompt.CREATE] }, { maxAge: { seconds: 0n } },
   ])("keeps interactive login when requested by ZITADEL (case %#)", async overrides => {
     mocks.session.mockResolvedValue({ sessionId: "secret-id", sessionToken: "secret-token", userId: "user-id" });
     mocks.request.mockResolvedValue(create(AuthRequestSchema, { id: "V2_test", ...overrides }));
@@ -110,5 +110,14 @@ describe("login presentation is independent of the authorization entry point", (
     expect(html).toContain("login-form");
     expect(html).not.toContain("resume-login");
     expect(mocks.session).not.toHaveBeenCalled();
+  });
+
+  it("continues the existing session for prompt=select_account", async () => {
+    mocks.session.mockResolvedValue({ sessionId: "secret-id", sessionToken: "secret-token", userId: "user-id" });
+    mocks.request.mockResolvedValue(create(AuthRequestSchema, { id: "V2_test", prompt: [Prompt.SELECT_ACCOUNT] }));
+    const html = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({ authRequest: "V2_test" }) }));
+    expect(html).toContain("resume-login");
+    expect(html).not.toContain("login-form");
+    expect(mocks.resume).toHaveBeenCalled();
   });
 });

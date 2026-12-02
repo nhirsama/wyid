@@ -155,8 +155,12 @@ describe("native proof reuse and persistence deadlines", () => {
     expect(canReuseAuthentication(state(key, { passkey: false }))).toBe(false);
     expect(canReuseAuthentication(state({ password: undefined, webAuthN: { ...key.webAuthN, userVerified: false } as Factors["webAuthN"] }))).toBe(false);
   });
-  it.each([Prompt.LOGIN, Prompt.SELECT_ACCOUNT, Prompt.CREATE])("honors prompt=%s without treating it as a cookie preference", prompt => {
+  it.each([Prompt.LOGIN, Prompt.CREATE])("requires a fresh login for prompt=%s", prompt => {
     expect(canReuseAuthentication(state(), create(AuthRequestSchema, { prompt: [prompt] }))).toBe(false);
+  });
+
+  it("allows reuse of the selected account for prompt=select_account", () => {
+    expect(canReuseAuthentication(state(), create(AuthRequestSchema, { prompt: [Prompt.SELECT_ACCOUNT] }))).toBe(true);
   });
   it("does not force an account different from ZITADEL's hints", () => {
     expect(canReuseAuthentication(state(), create(AuthRequestSchema, { hintUserId: "other-user" }))).toBe(false);
