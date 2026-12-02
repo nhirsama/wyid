@@ -530,7 +530,7 @@ export async function completeIdentityProvider(raw: unknown): Promise<ActionResu
     const { policy, provider, result, organizationId } = await inspectIdentityProvider(pending, input);
     let userId = result.userId;
     if (!userId) userId = await tryAutoLinkIdentityProvider(provider, result, organizationId);
-    if (!userId && result.addHumanUser && provider.creationAllowed && provider.autoCreation) userId = (await zitadel.registerIdpUser(result.addHumanUser)).userId;
+    if (!userId && result.addHumanUser && provider.creationAllowed && provider.autoCreation) userId = (await zitadel.registerIdpUser(result.addHumanUser, organizationId)).userId;
     else if (!userId && result.addHumanUser && provider.creationAllowed) {
       await writePendingSession({ ...pending, idpIntentId: input.idpIntentId, idpIntentToken: input.idpIntentToken });
       return { ok: true, redirect: `/idp/confirm?state=${encodeURIComponent(input.state)}` };
@@ -549,12 +549,12 @@ export async function confirmIdentityProviderRegistration(raw: unknown): Promise
     const { state } = z.object({ state: z.string().uuid() }).parse(raw);
     const pending = await readPendingSession();
     if (!pending || pending.idpState !== state || !pending.idpIntentId || !pending.idpIntentToken) throw new AuthError("身份提供方注册请求已过期，请重新开始。");
-    const { policy, provider, result } = await inspectIdentityProvider(pending, { idpIntentId: pending.idpIntentId, idpIntentToken: pending.idpIntentToken });
+    const { policy, provider, result, organizationId } = await inspectIdentityProvider(pending, { idpIntentId: pending.idpIntentId, idpIntentToken: pending.idpIntentToken });
     let userId = result.userId;
     if (!userId) {
       if (!provider.creationAllowed) throw new AuthError("此身份提供方当前不允许创建账号，请重新选择登录方式。");
       if (!result.addHumanUser) throw new AuthError("身份提供方注册资料已失效，请重新开始。");
-      userId = (await zitadel.registerIdpUser(result.addHumanUser)).userId;
+      userId = (await zitadel.registerIdpUser(result.addHumanUser, organizationId)).userId;
       if (!userId) throw new AuthError("创建账号失败，请重新检查身份提供方返回资料。");
     }
     const mfaStartedAt = Date.now();

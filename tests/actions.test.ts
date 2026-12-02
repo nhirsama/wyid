@@ -555,7 +555,7 @@ describe("ZITADEL server actions", () => {
     mocks.user.mockResolvedValue(nativeUser({}, "new-user"));
     const confirmed = await confirmIdentityProviderRegistration({ state });
     expect(confirmed.ok).toBe(true);
-    expect(mocks.registerIdpUser).toHaveBeenCalledWith({ profile: { displayName: "New Account" } });
+    expect(mocks.registerIdpUser).toHaveBeenCalledWith({ profile: { displayName: "New Account" } }, "org-id");
     expect(mocks.retrieveIdp).toHaveBeenCalledTimes(2);
     expect(mocks.createSession).toHaveBeenCalledWith({ user: { search: { case: "userId", value: "new-user" } }, idpIntent: { idpIntentId: "intent-id", idpIntentToken: "intent-token" } });
   });
@@ -715,7 +715,7 @@ describe("identity-provider boundaries use live backend policy and intent data",
     const flowState = (await mocks.readPendingSession()).idpState;
     mocks.policy.mockResolvedValue({ ...policy, identityProviders: [{ ...idp, autoCreation: true }] });
     expect((await completeIdentityProvider({ ...intent, state: flowState })).ok).toBe(true);
-    expect(mocks.registerIdpUser).toHaveBeenCalledTimes(1);
+    expect(mocks.registerIdpUser).toHaveBeenCalledExactlyOnceWith({ profile: { displayName: "New Account" } }, "org-id");
     expect(mocks.createSession).toHaveBeenCalledTimes(1);
   });
 
@@ -741,7 +741,7 @@ describe("identity-provider boundaries use live backend policy and intent data",
     const fresh = { username: "fresh-profile", profile: { displayName: "Updated Account" } };
     mocks.retrieveIdp.mockResolvedValue({ userId: "", idpInformation, addHumanUser: fresh });
     expect((await enter("confirmation")).ok).toBe(true);
-    expect(mocks.registerIdpUser).toHaveBeenCalledExactlyOnceWith(fresh);
+    expect(mocks.registerIdpUser).toHaveBeenCalledExactlyOnceWith(fresh, "org-id");
   });
 
   it.each(entries)("logs into an already linked account without creating it again during %s", async entry => {
