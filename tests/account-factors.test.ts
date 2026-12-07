@@ -8,7 +8,10 @@ const mocks = vi.hoisted(() => ({
   user: { createPasskeyRegistrationLink: vi.fn(), registerPasskey: vi.fn(), registerU2F: vi.fn(), verifyPasskeyRegistration: vi.fn(), verifyU2FRegistration: vi.fn(), registerTOTP: vi.fn(), verifyTOTPRegistration: vi.fn(), listAuthenticationFactors: vi.fn(), listPasskeys: vi.fn(), removePasskey: vi.fn() },
   update: vi.fn(), factor: vi.fn(), webauthn: vi.fn(), challenge: vi.fn(),
 }));
-vi.mock("@/server/account/identity", () => ({ accountIdentity: mocks.identity }));
+vi.mock("@/server/account/identity", async importOriginal => ({
+  ...await importOriginal<typeof import("@/server/account/identity")>(),
+  accountIdentity: mocks.identity,
+}));
 vi.mock("@/server/config", () => ({ getConfig: () => ({ appUrl: "https://login.example.com" }) }));
 vi.mock("@/server/session", () => ({ readAccountGrant: mocks.readGrant, writeAccountGrant: mocks.writeGrant, clearAccountGrant: mocks.clearGrant, writeAuthenticatedSession: mocks.writeSession }));
 vi.mock("@/server/authentication", () => ({ inspectAuthentication: mocks.inspect }));
@@ -117,6 +120,13 @@ describe("limited enrollment continuations", () => {
     mocks.user.listAuthenticationFactors.mockResolvedValue({ result: [] });
     mocks.user.listPasskeys.mockResolvedValue({ result: [{ id: "own-key", name: "Own", state: 1 }] });
     await expect(removeFactor(identityFixture(), "passkey", "other-key")).rejects.toMatchObject({ code: "factor_not_found" });
+    expect(mocks.user.removePasskey).not.toHaveBeenCalled();
+  });
+  it("requires recent authentication before removing an authentication factor", async () => {
+    const stale = identityFixture();
+    stale.state.session.factors!.password!.verifiedAt = { $typeName: "google.protobuf.Timestamp", seconds: BigInt(Math.floor((Date.now() - 11 * 60_000) / 1000)), nanos: 0 };
+    await expect(removeFactor(stale, "passkey", "own-key")).rejects.toMatchObject({ status: 403, code: "reauthentication_required" });
+    expect(mocks.user.listAuthenticationFactors).not.toHaveBeenCalled();
     expect(mocks.user.removePasskey).not.toHaveBeenCalled();
   });
 });

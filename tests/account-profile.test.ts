@@ -93,4 +93,9 @@ it("supports passwordless accounts for setting initial password, changing email,
   const result = await updatePassword(passwordless, { password: "NewPassword123" });
   expect(mocks.servicePassword).toHaveBeenCalledWith({ userId: "user", newPassword: { password: "NewPassword123", changeRequired: false } });
   expect(result).toMatchObject({ updated: true, account: { hasPassword: true } });
+
+  // Stale passwordless sessions must re-authenticate before changing email or setting an initial password.
+  passwordless.state.session.factors!.intent = { $typeName: "zitadel.session.v2.IntentFactor", verifiedAt: { $typeName: "google.protobuf.Timestamp", seconds: BigInt(Math.floor((Date.now() - 11 * 60_000) / 1000)), nanos: 0 } };
+  await expect(updateEmail(passwordless, { email: "stale@example.com" })).rejects.toMatchObject({ status: 403, code: "reauthentication_required" });
+  await expect(updatePassword(passwordless, { password: "NewPassword123" })).rejects.toMatchObject({ status: 403, code: "reauthentication_required" });
 });

@@ -66,6 +66,15 @@ describe("auth recovery pages and shared TOTP setup", () => {
     const enabledHtml = renderToStaticMarkup(await ResetPasswordPage({ searchParams: Promise.resolve({ userId: "u1", authRequest: "V2_test" }) }));
     expect(enabledHtml).toContain("保存新密码");
     expect(enabledHtml).toContain('href="/login?authRequest=V2_test"');
+    expect(mocks.organizationForUser).not.toHaveBeenCalled();
+    expect(mocks.organizationForAuth).toHaveBeenCalledWith("V2_test");
+
+    mocks.organizationForAuth.mockClear();
+    const orgLinkHtml = renderToStaticMarkup(await ResetPasswordPage({ searchParams: Promise.resolve({ userId: "u1", orgID: "org-from-mail", authRequest: "V2_test" }) }));
+    expect(orgLinkHtml).toContain("保存新密码");
+    expect(mocks.organizationForUser).not.toHaveBeenCalled();
+    expect(mocks.organizationForAuth).not.toHaveBeenCalled();
+    expect(mocks.policy).toHaveBeenLastCalledWith("org-from-mail");
 
     mocks.policy.mockResolvedValueOnce({ ...enabledPolicy, passwordReset: false });
     const disabledHtml = renderToStaticMarkup(await ResetPasswordPage({ searchParams: Promise.resolve({ userId: "u1", authRequest: "V2_test" }) }));

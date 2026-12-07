@@ -1,10 +1,9 @@
-import type { IdentityProviderInfo } from "@/lib/idp";
+import { Code, ConnectError } from "@connectrpc/connect";
 import type { PendingSession } from "./session";
 import { AuthError } from "./errors";
-import { normalizeIdpUsername, zitadel } from "./zitadel/service";
+import { zitadel } from "./zitadel/service";
 
 type IntentRef = { idpIntentId: string; idpIntentToken: string };
-type RetrievedIntent = Awaited<ReturnType<typeof zitadel.retrieveIdp>>;
 
 /** Revalidate the selected provider and retrieve intent data at every boundary. */
 export async function inspectIdentityProvider(pending: PendingSession, intent: IntentRef) {
@@ -20,30 +19,45 @@ export async function inspectIdentityProvider(pending: PendingSession, intent: I
   return { policy, provider, result, organizationId };
 }
 
-/** Auto-link an unlinked external identity only when ZITADEL enables auto-linking and a single verified local user matches. */
-export async function tryAutoLinkIdentityProvider(provider: IdentityProviderInfo, result: RetrievedIntent, organizationId?: string) {
-  if (!provider.linkingAllowed || !provider.autoLinking || provider.autoLinking === "unspecified") return "";
+/**
+ * Link an unlinked external identity to a local user ONLY after full ownership
+ * of the target local account (primary auth + any required MFA/email/password
+ * checks) has been proven. Never auto-link by username or email without proof.
+ */
+export async function linkVerifiedIdentityProvider(pending: PendingSession, userId: string, userOrganizationId?: string) {
+  if (!pending.idpIntentId || !pending.idpIntentToken) {
+    throw new AuthError("身份提供方关联请求已过期，请重新开始。");
+  }
+  const { provider, result, organizationId } = await inspectIdentityProvider(pending, {
+    idpIntentId: pending.idpIntentId,
+    idpIntentToken: pending.idpIntentToken,
+  });
+  if (!provider.linkingAllowed) {
+    throw new AuthError("此身份提供方当前未开启账号关联。");
+  }
+  if (organizationId && userOrganizationId && organizationId !== userOrganizationId) {
+    throw new AuthError("当前账号不属于本次登录要求的组织，无法关联。");
+  }
   const info = result.idpInformation;
-  if (!info?.userId) return "";
-  if (provider.autoLinking === "email") {
-    const email = result.addHumanUser?.email;
-    const address = email?.email?.trim();
-    if (!address || email?.verification?.case !== "isVerified" || email.verification.value !== true) return "";
-    const matched = await zitadel.findUserByEmail(address, organizationId);
-    if (!matched || matched.type.case !== "human" || matched.type.value.email?.isVerified !== true) return "";
-    await zitadel.addIdpLink(matched.userId, { idpId: provider.id, userId: info.userId, userName: info.userName || address });
-    return matched.userId;
+  if (!info?.userId) {
+    throw new AuthError("身份提供方未返回有效的用户标识，请重新开始。");
   }
-  if (provider.autoLinking === "username") {
-    const raw = result.addHumanUser?.username?.trim() || info.userName?.trim();
-    if (!raw) return "";
-    let matched = await zitadel.findUser(raw, organizationId);
-    if (!matched && raw.includes("@")) {
-      matched = await zitadel.findUser(normalizeIdpUsername(raw), organizationId);
+  if (result.userId) {
+    if (result.userId === userId) return;
+    throw new AuthError("此第三方账号已关联到其他账号，无法重复绑定。");
+  }
+  try {
+    await zitadel.addIdpLink(userId, {
+      idpId: provider.id,
+      userId: info.userId,
+      userName: info.userName || result.addHumanUser?.email?.email || info.userId,
+    });
+  } catch (error) {
+    if (error instanceof ConnectError && error.code === Code.AlreadyExists) {
+      const existing = await zitadel.listIdpLinks(userId).catch(() => []);
+      if (existing.some(link => link.idpId === provider.id && link.userId === info.userId)) return;
+      throw new AuthError("此第三方账号已关联到其他账号，无法重复绑定。");
     }
-    if (!matched || matched.type.case !== "human") return "";
-    await zitadel.addIdpLink(matched.userId, { idpId: provider.id, userId: info.userId, userName: info.userName || raw });
-    return matched.userId;
+    throw error;
   }
-  return "";
 }

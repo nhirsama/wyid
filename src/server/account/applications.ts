@@ -6,8 +6,9 @@ import type { Application, ApplicationInput } from "@/lib/account/types";
 import { siteUrl } from "@/lib/paths";
 import { getConfig } from "@/server/config";
 import { getOrganizationClients, getUserClients } from "@/server/zitadel/sdk";
+import { invalidateOidcApplicationCache } from "@/server/zitadel/service";
 import { ApplicationRpcError, assert, type ApplicationRpc } from "./errors";
-import { isoDate, type Identity } from "./identity";
+import { assertRecentAuthentication, isoDate, type Identity } from "./identity";
 
 export function applicationIds(id: string) {
   const parts = id.split(":");
@@ -113,6 +114,7 @@ export class Applications {
     const result = await applicationRpc("AddOIDCApp", () => this.user.addOIDCApp({ projectId, name: input.name, ...appConfig(input) }));
     assert(result.appId && result.clientId, 502, "invalid_response", "身份服务未返回完整应用标识。");
     const app = create(AppSchema, { id: result.appId, name: input.name, state: AppState.ACTIVE, details: result.details, config: { case: "oidcConfig", value: { ...appConfig(input), clientId: result.clientId } } });
+    invalidateOidcApplicationCache(result.clientId);
     return { application: publicApplication(projectId, app), ...(result.clientSecret ? { clientSecret: result.clientSecret } : {}) };
   }
   async update(id: string, input: ApplicationInput) {
@@ -124,20 +126,27 @@ export class Applications {
     void _type; void _clientId; void _allowed; void _compliant; void _problems;
     await this.user.updateOIDCAppConfig({ ...existing, ...appConfig(input), projectId, appId });
     if (app.name !== input.name) await this.user.updateApp({ projectId, appId, name: input.name });
+    invalidateOidcApplicationCache(app.config.value.clientId);
     return this.get(id);
   }
   async enabled(id: string, enabled: boolean) {
-    const { projectId, appId } = await this.raw(id);
+    const { projectId, appId, app } = await this.raw(id);
     if (enabled) await this.user.reactivateApp({ projectId, appId });
     else await this.user.deactivateApp({ projectId, appId });
+    if (app.config.case === "oidcConfig") invalidateOidcApplicationCache(app.config.value.clientId);
     return this.get(id);
   }
   async rotate(id: string) {
+    assertRecentAuthentication(this.identity);
     const { projectId, appId, app } = await this.raw(id);
     assert(app.config.case === "oidcConfig" && app.config.value.appType === OIDCAppType.OIDC_APP_TYPE_WEB, 400, "public_client", "前端单页应用不使用 Client Secret。");
     const { clientSecret } = await this.user.regenerateOIDCClientSecret({ projectId, appId });
     assert(clientSecret, 502, "invalid_response", "身份服务未返回新密钥。");
     return { clientSecret };
   }
-  async remove(id: string) { const { projectId, appId } = await this.raw(id); await this.user.removeApp({ projectId, appId }); }
+  async remove(id: string) {
+    const { projectId, appId, app } = await this.raw(id);
+    await this.user.removeApp({ projectId, appId });
+    if (app.config.case === "oidcConfig") invalidateOidcApplicationCache(app.config.value.clientId);
+  }
 }

@@ -120,4 +120,12 @@ describe("login presentation is independent of the authorization entry point", (
     expect(html).not.toContain("login-form");
     expect(mocks.resume).toHaveBeenCalled();
   });
+
+  it("renders interactive login instead of resuming when reauth=1 is requested", async () => {
+    mocks.session.mockResolvedValue({ sessionId: "secret-id", sessionToken: "secret-token", userId: "user-id" });
+    const html = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({ reauth: "1" }) }));
+    expect(html).toContain("login-form");
+    expect(html).not.toContain("resume-login");
+    expect(mocks.resume).not.toHaveBeenCalled();
+  });
 });

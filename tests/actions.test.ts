@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   setEnrollmentPhone: vi.fn(), verifyEnrollmentPhone: vi.fn(), changePassword: vi.fn(), sendEmailCode: vi.fn(),
   writeAuthenticatedSession: vi.fn(), readAuthenticatedSession: vi.fn(), clearAuthenticatedSession: vi.fn(), deleteSession: vi.fn(), redirect: vi.fn(),
   register: vi.fn(), findUser: vi.fn(), requestPasswordReset: vi.fn(), resetPassword: vi.fn(), verifyEmail: vi.fn(),
-  startIdp: vi.fn(), retrieveIdp: vi.fn(), registerIdpUser: vi.fn(),
+  startIdp: vi.fn(), retrieveIdp: vi.fn(), registerIdpUser: vi.fn(), addIdpLink: vi.fn(), listIdpLinks: vi.fn(),
   writePendingSession: vi.fn(), readPendingSession: vi.fn(), clearPendingSession: vi.fn(),
   readPasskeyAccount: vi.fn(), writePasskeyAccount: vi.fn(),
   revokeDeviceSessions: vi.fn(), currentSessionUserAgent: vi.fn(), readDeviceFingerprint: vi.fn(),
@@ -36,16 +36,17 @@ vi.mock("@/server/zitadel/service", () => ({ zitadel: {
   enrollOtp: mocks.enrollOtp, setEnrollmentPhone: mocks.setEnrollmentPhone, verifyEnrollmentPhone: mocks.verifyEnrollmentPhone,
   changePassword: mocks.changePassword, sendEmailCode: mocks.sendEmailCode,
   requestPasswordReset: mocks.requestPasswordReset, resetPassword: mocks.resetPassword, verifyEmail: mocks.verifyEmail,
-  startIdp: mocks.startIdp, retrieveIdp: mocks.retrieveIdp, registerIdpUser: mocks.registerIdpUser,
+  startIdp: mocks.startIdp, retrieveIdp: mocks.retrieveIdp, registerIdpUser: mocks.registerIdpUser, addIdpLink: mocks.addIdpLink, listIdpLinks: mocks.listIdpLinks,
 } }));
 import {
   beginFactor, changeLoginPassword, chooseIdentityProvider, completeIdentityProvider, confirmIdentityProviderRegistration, decideConsent,
-  enrollOtpFactor, finishPasskey, finishTotpEnrollment, finishWebAuthnFactor, login, register,
-  logout, requestPasswordReset, resendLoginEmail, resetPassword, resumeAccountAuthentication, resumeAuthentication, resumeLogin,
+  enrollOtpFactor, finishPasskey, finishTotpEnrollment, finishWebAuthnFactor, linkIdentityProviderAccount, login, register,
+  logout, requestPasswordReset, resendEmail, resendLoginEmail, resetPassword, resumeAccountAuthentication, resumeAuthentication, resumeLogin,
   setEnrollmentPhone, startPasskey, startTotpEnrollment, verifyEmail, verifyEnrollmentPhone, verifyFactor, verifyLoginEmail,
 } from "@/server/actions";
 import { consentToken } from "@/server/consent";
 import { inspectAuthentication } from "@/server/authentication";
+import { resetRateLimits } from "@/server/rate-limit";
 
 const credentials = { loginName: "cat-01", password: "test-password" };
 const registration = { username: "cat-01", email: "cat@example.com", password: "longpassword", confirmPassword: "longpassword" };
@@ -100,6 +101,7 @@ async function enterGate(entry: typeof entryPoints[number]) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  resetRateLimits();
   mocks.config.mockReturnValue({ appUrl: "https://login.example.com", organizationId: "org-id", sessionSecret: "a-test-session-secret-that-is-at-least-32-chars" });
   mocks.organizationForAuth.mockResolvedValue("org-id");
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -113,6 +115,7 @@ beforeEach(() => {
   mocks.createSession.mockResolvedValue({ sessionId: "session-id", sessionToken: "session-token" });
   mocks.callback.mockResolvedValue("https://app.example.com/callback?code=opaque");
   mocks.startIdp.mockResolvedValue({ nextStep: { case: "authUrl", value: "https://provider.example.com/authorize" } });
+  mocks.listIdpLinks.mockResolvedValue([]);
   mocks.retrieveIdp.mockResolvedValue({ userId: "", idpInformation, addHumanUser: { profile: { displayName: "New Account" } } });
   mocks.registerIdpUser.mockResolvedValue({ userId: "new-user" });
   mocks.session.mockResolvedValue(nativeSession());
@@ -565,6 +568,51 @@ describe("ZITADEL server actions", () => {
     mocks.verifyEmail.mockResolvedValue(undefined);
     expect((await verifyEmail({ code: "123456" }, { userId: "user-id" })).ok).toBe(true);
   });
+  it("binds resendEmail to the pending verification cookie and enforces a 60s server cooldown", async () => {
+    vi.useFakeTimers();
+    mocks.register.mockResolvedValue("new-user");
+    mockPendingSession(pendingSession({ sessionId: "", sessionToken: "", userId: "other-user" }));
+    expect((await resendEmail({ userId: "new-user", authRequestId: "V2_test" })).ok).toBe(false);
+    expect(mocks.sendEmailCode).not.toHaveBeenCalled();
+
+    expect((await register(registration, context)).ok).toBe(true);
+    expect(await resendEmail({ userId: "new-user", authRequestId: "V2_test" })).toEqual({ ok: true, message: "验证邮件已重新发送。" });
+    expect(mocks.sendEmailCode).toHaveBeenCalledExactlyOnceWith("new-user", "V2_test");
+
+    expect(await resendEmail({ userId: "new-user", authRequestId: "V2_test" })).toMatchObject({ ok: false, message: "请求过于频繁，请稍后再试。" });
+    expect(mocks.sendEmailCode).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(60_000);
+    expect((await resendEmail({ userId: "new-user", authRequestId: "V2_test" })).ok).toBe(true);
+    expect(mocks.sendEmailCode).toHaveBeenCalledTimes(2);
+  });
+  it("cleans up orphan passkey sessions and returns a uniform error when a passkey challenge cannot be issued", async () => {
+    mocks.readAuthenticatedSession.mockResolvedValue({ sessionId: "existing-auth", sessionToken: "existing-token", userId: "user-id" });
+    mocks.createSession.mockResolvedValueOnce({ sessionId: "orphan-session", sessionToken: "orphan-token", challenges: {} });
+    const missingChallenge = await startPasskey({ loginName: credentials.loginName }, context);
+    expect(missingChallenge).toEqual({ ok: false, message: "无法使用通行密钥登录，请检查账号或确认已登记通行密钥。" });
+    expect(mocks.deleteSession).toHaveBeenCalledExactlyOnceWith({ sessionId: "orphan-session", sessionToken: "orphan-token" });
+    expect(mocks.clearAuthenticatedSession).not.toHaveBeenCalled();
+    expect(mocks.writePendingSession).not.toHaveBeenCalled();
+
+    mocks.createSession.mockRejectedValueOnce({ code: 5 });
+    const notFound = await startPasskey({ loginName: "missing-user" }, context);
+    expect(notFound).toMatchObject({ ok: false, message: "无法使用通行密钥登录，请检查账号或确认已登记通行密钥。" });
+
+    mocks.createSession.mockRejectedValueOnce({ code: 14 });
+    const unavailable = await startPasskey({ loginName: credentials.loginName }, context);
+    expect(unavailable.ok).toBe(false);
+    expect(unavailable.message).not.toBe("无法使用通行密钥登录，请检查账号或确认已登记通行密钥。");
+  });
+  it("masks missing userIds identically to invalid codes during password reset", async () => {
+    mocks.organizationForUser.mockRejectedValueOnce({ code: 5 });
+    mocks.resetPassword.mockRejectedValueOnce({ code: 5 });
+    const missing = await resetPassword({ password: "longpassword", confirmPassword: "longpassword", code: "bad-code" }, { userId: "missing-user" });
+    mocks.resetPassword.mockRejectedValueOnce({ code: 16 });
+    const wrongCode = await resetPassword({ password: "longpassword", confirmPassword: "longpassword", code: "bad-code" }, { userId: "user-id" });
+    expect(missing).toMatchObject({ ok: false, message: "重置验证码无效或已过期，请重新获取重置邮件。" });
+    expect(wrongCode).toMatchObject({ ok: false, message: "重置验证码无效或已过期，请重新获取重置邮件。" });
+  });
 });
 
 describe("OIDC callback failure classification", () => {
@@ -765,6 +813,76 @@ describe("identity-provider boundaries use live backend policy and intent data",
     expect((await completeIdentityProvider({ ...intent, state: "10000000-0000-4000-8000-000000000000" })).ok).toBe(false);
     expect(mocks.policy).not.toHaveBeenCalled();
     expect(mocks.retrieveIdp).not.toHaveBeenCalled();
+  });
+
+  it("never silently auto-links unlinked external accounts and routes to /idp/confirm for proof-of-ownership linking", async () => {
+    mocks.policy.mockResolvedValue({
+      ...policy,
+      identityProviders: [{ ...idp, creationAllowed: false, linkingAllowed: true, autoLinking: "username" }],
+    });
+    mocks.retrieveIdp.mockResolvedValue({
+      userId: "",
+      idpInformation: { idpId: "idp", userId: "ext-1", userName: "cat-01@evil.example" },
+      addHumanUser: { username: "cat-01@evil.example", email: { email: "cat@example.com", verification: { case: "isVerified", value: true } } },
+    });
+    expect(await completeIdentityProvider({ ...intent, state })).toEqual({ ok: true, redirect: `/idp/confirm?state=${state}` });
+    expect(mocks.addIdpLink).not.toHaveBeenCalled();
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expectNoAuthentication();
+  });
+
+  it("links an external identity only after proving local account ownership without MFA", async () => {
+    mocks.policy.mockResolvedValue({ ...policy, identityProviders: [{ ...idp, creationAllowed: false, linkingAllowed: true }] });
+    mocks.retrieveIdp.mockResolvedValue({
+      userId: "",
+      idpInformation: { idpId: "idp", userId: "ext-1", userName: "octocat" },
+    });
+    mocks.session.mockResolvedValue(nativeSession());
+    mocks.user.mockResolvedValue(nativeUser());
+    expect(await linkIdentityProviderAccount({ ...credentials, state })).toEqual({ ok: true, redirect: "https://app.example.com/callback?code=opaque" });
+    expect(mocks.createSession).toHaveBeenCalledWith({ user: { search: { case: "loginName", value: credentials.loginName } }, password: { password: credentials.password } });
+    expect(mocks.addIdpLink).toHaveBeenCalledExactlyOnceWith("user-id", { idpId: "idp", userId: "ext-1", userName: "octocat" });
+    expect(mocks.callback).toHaveBeenCalledTimes(1);
+  });
+
+  it("defers addIdpLink until MFA completes so a leaked password alone cannot link an external identity", async () => {
+    const current = mockPendingSession(pendingSession({ ...idpBinding, ...intent, sessionId: "", sessionToken: "", idpState: state }));
+    mocks.policy.mockResolvedValue({ ...policy, identityProviders: [{ ...idp, creationAllowed: false, linkingAllowed: true }] });
+    mocks.retrieveIdp.mockResolvedValue({
+      userId: "",
+      idpInformation: { idpId: "idp", userId: "ext-1", userName: "octocat" },
+    });
+    mocks.methods.mockResolvedValue(["totp"]);
+    mocks.session.mockImplementation(async ({ sessionToken }: { sessionToken: string }) => nativeSession(sessionToken === "new-token" ? { totp: { verifiedAt: verifiedAt() } } : {}));
+    mocks.user.mockResolvedValue(nativeUser());
+
+    // Password alone must NOT call addIdpLink!
+    expect(await linkIdentityProviderAccount({ ...credentials, state })).toEqual({ ok: true, redirect: "/verify?authRequest=V2_test" });
+    expect(mocks.addIdpLink).not.toHaveBeenCalled();
+    expect(current()).toMatchObject({ idpLinkPending: true, idpIntentId: "intent-id", userId: "user-id" });
+    expectNoAuthentication();
+
+    // Completing MFA triggers finish() -> addIdpLink -> callback!
+    expect(await verifyFactor({ method: "totp", code: "123456" }, context)).toEqual({ ok: true, redirect: "https://app.example.com/callback?code=opaque" });
+    expect(mocks.addIdpLink).toHaveBeenCalledExactlyOnceWith("user-id", { idpId: "idp", userId: "ext-1", userName: "octocat" });
+    expect(mocks.callback).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects linking with wrong password or mismatched organization without calling addIdpLink", async () => {
+    mocks.policy.mockResolvedValue({ ...policy, identityProviders: [{ ...idp, creationAllowed: false, linkingAllowed: true }] });
+    mocks.retrieveIdp.mockResolvedValue({
+      userId: "",
+      idpInformation: { idpId: "idp", userId: "ext-1", userName: "octocat" },
+    });
+    mocks.createSession.mockRejectedValueOnce({ code: 16 });
+    expect(await linkIdentityProviderAccount({ ...credentials, state })).toMatchObject({ ok: false, message: "账号或密码错误" });
+    expect(mocks.addIdpLink).not.toHaveBeenCalled();
+
+    mocks.session.mockResolvedValue(nativeSession());
+    mocks.user.mockResolvedValue(create(UserSchema, { userId: "user-id", details: { resourceOwner: "other-org" }, type: { case: "human", value: { email: { email: "cat@example.com", isVerified: true } } } }));
+    expect(await linkIdentityProviderAccount({ ...credentials, state })).toMatchObject({ ok: false, message: expect.stringContaining("不属于本次登录要求的组织") });
+    expect(mocks.deleteSession).toHaveBeenCalledWith({ sessionId: "session-id", sessionToken: "session-token" });
+    expect(mocks.addIdpLink).not.toHaveBeenCalled();
   });
 });
 
@@ -1303,12 +1421,11 @@ describe("zero-lifetime native MFA proof belongs to one login or step-up flow", 
     expectNoAuthentication();
   });
 
-  it.each([false, true])("classifies an expired UV primary passkey as local authentication; forceMfa=%s", async forceMfa => {
+  it.each([false, true])("rejects an expired UV primary passkey instead of completing or bypassing re-login; forceMfa=%s", async forceMfa => {
     mockPendingSession(pendingSession());
-    mocks.policy.mockResolvedValue({ ...policy, forceMfa, forceMfaLocalOnly: true, multiFactorLifetimeMs: 1000 });
+    mocks.policy.mockResolvedValue({ ...policy, forceMfa, forceMfaLocalOnly: false, multiFactorLifetimeMs: 1000 });
     mocks.session.mockResolvedValue(nativeSession({ password: undefined, webAuthN: { userVerified: true, verifiedAt: verifiedAt(-5000) } }));
-    expect(await resumeAuthentication(context)).toEqual({ ok: true, redirect: "/verify?authRequest=V2_test" });
-    expect(mocks.writePendingSession).toHaveBeenLastCalledWith(expect.objectContaining({ methods: ["totp"], needsEnrollment: true }));
+    expect(await resumeAuthentication(context)).toMatchObject({ ok: false, message: expect.stringContaining("请先完成密码") });
     expectNoAuthentication();
   });
 });

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const mocks = vi.hoisted(() => ({ pending: vi.fn(), organization: vi.fn(), policy: vi.fn(), retrieve: vi.fn() }));
 vi.mock("@/server/session", () => ({ readPendingSession: mocks.pending }));
 vi.mock("@/server/zitadel/service", () => ({ zitadel: { organizationForAuth: mocks.organization, policy: mocks.policy, retrieveIdp: mocks.retrieve } }));
-vi.mock("@/server/actions", () => ({ confirmIdentityProviderRegistration: vi.fn() }));
+vi.mock("@/server/actions", () => ({ confirmIdentityProviderRegistration: vi.fn(), linkIdentityProviderAccount: vi.fn() }));
 
 import IdentityProviderConfirmation from "@/app/(auth)/idp/confirm/page";
 
@@ -18,8 +18,8 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   mocks.pending.mockResolvedValue(pending);
   mocks.organization.mockResolvedValue("org-id");
-  mocks.policy.mockResolvedValue({ identityProviders: [provider] });
-  mocks.retrieve.mockResolvedValue({ idpInformation: { idpId: "idp" }, userId: "", addHumanUser: { profile: { displayName: "Live Profile" }, email: { email: "live@example.com" } } });
+  mocks.policy.mockResolvedValue({ password: true, identityProviders: [provider] });
+  mocks.retrieve.mockResolvedValue({ idpInformation: { idpId: "idp", userId: "ext-1" }, userId: "", addHumanUser: { profile: { displayName: "Live Profile" }, email: { email: "live@example.com" } } });
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -73,5 +73,30 @@ describe("IDP registration confirmation uses live backend state", () => {
     expect(html).not.toContain("创建账号并继续");
     expect(mocks.policy).not.toHaveBeenCalled();
     expect(mocks.retrieve).not.toHaveBeenCalled();
+  });
+
+  it("offers verified existing-account linking alongside creation when linkingAllowed and password login are enabled", async () => {
+    mocks.policy.mockResolvedValue({ password: true, identityProviders: [{ ...provider, linkingAllowed: true }] });
+    const html = await render();
+    expect(html).toContain("创建账号并继续");
+    expect(html).toContain("或关联已有账号");
+    expect(html).toContain("验证并关联已有账号");
+    expect(html).toContain('name="loginName"');
+    expect(html).toContain('name="password"');
+  });
+
+  it("offers link-only mode when creationAllowed is false and linkingAllowed is true", async () => {
+    mocks.policy.mockResolvedValue({ password: true, identityProviders: [{ ...provider, creationAllowed: false, linkingAllowed: true }] });
+    const html = await render();
+    expect(html).not.toContain("创建账号并继续");
+    expect(html).toContain("关联已有账号");
+    expect(html).toContain("验证并关联账号");
+  });
+
+  it("does not render password linking form when password login is disabled and creation is disabled", async () => {
+    mocks.policy.mockResolvedValue({ password: false, identityProviders: [{ ...provider, creationAllowed: false, linkingAllowed: true }] });
+    const html = await render();
+    expect(html).not.toContain("验证并关联");
+    expect(html).toContain('role="alert"');
   });
 });

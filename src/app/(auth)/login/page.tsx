@@ -25,6 +25,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const rawIdpError = typeof params.idpError === "string" ? params.idpError : "";
   const idpError = rawIdpError ? idpErrorMessages[rawIdpError] || idpErrorMessages["1"] : undefined;
   const idpFailed = Boolean(idpError);
+  const forceReauth = params.reauth === "1";
   const panel = { title: "登录账号", description: "一个账号，连接你的网站。" };
   let request: Awaited<ReturnType<typeof zitadel.authRequest>> | undefined;
   let policy: LoginPolicy | undefined;
@@ -37,7 +38,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     // credential. The POST action rechecks all live ZITADEL requirements.
     // A failed/stale IDP return needs an explicit retry, not another automatic
     // authorization using a session completed in a different tab.
-    reuse = !idpFailed && !requiresFreshLogin(request) && !!await readAuthenticatedSession();
+    reuse = !idpFailed && !forceReauth && !requiresFreshLogin(request) && !!await readAuthenticatedSession();
     if (!reuse && request?.prompt.includes(Prompt.NONE)) {
       callbackUrl = await zitadel.deny(request.id, ErrorReason.LOGIN_REQUIRED);
     } else if (!reuse) {

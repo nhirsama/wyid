@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
-import { ListAppsResponseSchema, ListProjectsResponseSchema } from "@zitadel/proto/zitadel/management_pb.js";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { GetAppByIDResponseSchema, ListAppsResponseSchema, ListProjectsResponseSchema } from "@zitadel/proto/zitadel/management_pb.js";
 import { CreateCallbackResponseSchema, GetAuthRequestResponseSchema } from "@zitadel/proto/zitadel/oidc/v2/oidc_service_pb.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthError } from "@/server/errors";
@@ -17,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 vi.mock("@/server/zitadel/sdk", () => ({ getClients: () => mocks }));
-import { zitadel } from "@/server/zitadel/service";
+import { clearOidcApplicationCache, invalidateOidcApplicationCache, zitadel } from "@/server/zitadel/service";
 
 const session = { sessionId: "session-id", sessionToken: "session-token" };
 const flows = [
@@ -40,12 +41,16 @@ function application(devMode?: boolean) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  clearOidcApplicationCache();
   vi.stubEnv("NODE_ENV", "production");
   mocks.management.listProjects.mockResolvedValue(create(ListProjectsResponseSchema, { result: [{ id: "project-id" }] }));
   redirect("http://localhost:3000/callback");
   application(true);
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 describe.each(flows)("OIDC $name callback policy", ({ run, kind }) => {
   it.each([
@@ -164,8 +169,70 @@ describe.each(flows)("OIDC $name callback policy", ({ run, kind }) => {
 });
 
 describe("shared OIDC application lookup", () => {
-  it("continues to resolve the application name", async () => {
+  it("continues to resolve the application name and caches it within TTL", async () => {
+    vi.useFakeTimers();
     expect(await zitadel.applicationName("client-id")).toBe("Test App");
+    expect(await zitadel.applicationName("client-id")).toBe("Test App");
+    expect(mocks.management.listProjects).toHaveBeenCalledTimes(1);
+    expect(mocks.management.listApps).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(60_001);
+    mocks.management.listApps.mockResolvedValue(create(ListAppsResponseSchema, {
+      result: [{ id: "app-id", name: "Renamed App", config: { case: "oidcConfig", value: { clientId: "client-id", devMode: true } } }],
+    }));
+    expect(await zitadel.applicationName("client-id")).toBe("Renamed App");
+    expect(mocks.management.listProjects).toHaveBeenCalledTimes(2);
+  });
+
+  it("supports explicit cache invalidation and negative-caches unknown client IDs briefly", async () => {
+    vi.useFakeTimers();
+    expect(await zitadel.applicationName("client-id")).toBe("Test App");
+    invalidateOidcApplicationCache("client-id");
+    expect(await zitadel.applicationName("client-id")).toBe("Test App");
+    expect(mocks.management.listProjects).toHaveBeenCalledTimes(2);
+
+    mocks.management.listProjects.mockClear();
+    expect(await zitadel.applicationName("unknown-client")).toBe("");
+    expect(await zitadel.applicationName("unknown-client")).toBe("");
+    expect(mocks.management.listProjects).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(30_001);
+    expect(await zitadel.applicationName("unknown-client")).toBe("");
+    expect(mocks.management.listProjects).toHaveBeenCalledTimes(2);
+  });
+
+  it("deduplicates concurrent full scans for the same client ID", async () => {
+    let resolveProjects!: (value: ReturnType<typeof create<typeof ListProjectsResponseSchema>>) => void;
+    mocks.management.listProjects.mockImplementationOnce(() => new Promise(resolve => { resolveProjects = resolve; }));
+    const first = zitadel.applicationName("client-id");
+    const second = zitadel.applicationName("client-id");
+    resolveProjects(create(ListProjectsResponseSchema, { result: [{ id: "project-id" }] }));
+    expect(await Promise.all([first, second])).toEqual(["Test App", "Test App"]);
+    expect(mocks.management.listProjects).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-reads live devMode via O(1) getAppByID using the cached locator instead of rescanning projects", async () => {
+    const getAppByID = vi.fn<Clients["management"]["getAppByID"]>();
+    (mocks.management as Partial<Clients["management"]>).getAppByID = getAppByID;
+    try {
+      expect(await zitadel.applicationName("client-id")).toBe("Test App");
+      expect(mocks.management.listProjects).toHaveBeenCalledTimes(1);
+
+      getAppByID.mockResolvedValueOnce(create(GetAppByIDResponseSchema, {
+        app: { id: "app-id", name: "Test App", config: { case: "oidcConfig", value: { clientId: "client-id", devMode: false } } },
+      }));
+      await expect(zitadel.callback("V2_test", session)).rejects.toThrow("当前应用未开启开发模式");
+      expect(getAppByID).toHaveBeenCalledExactlyOnceWith({ projectId: "project-id", appId: "app-id" });
+      expect(mocks.management.listProjects).toHaveBeenCalledTimes(1);
+
+      // If the cached locator is stale (NotFound), fall back to rescanning.
+      getAppByID.mockRejectedValueOnce(new ConnectError("not found", Code.NotFound));
+      application(true);
+      expect(await zitadel.callback("V2_test", session)).toBe("http://localhost:3000/callback?result=opaque");
+      expect(mocks.management.listProjects).toHaveBeenCalledTimes(2);
+    } finally {
+      delete (mocks.management as Partial<Clients["management"]>).getAppByID;
+    }
   });
 
   it("keeps the display fallback when app lookup is unavailable", async () => {

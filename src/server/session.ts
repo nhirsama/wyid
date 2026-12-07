@@ -12,7 +12,7 @@ const pendingSchema = z.object({
   mfaStartedAt: z.number().finite().nonnegative().optional(), passkeyPending: z.boolean().optional(), challengeMethod: factorSchema.optional(), totpEnrollmentStarted: z.boolean().optional(),
   keyEnrollment: z.object({ method: z.literal("u2f"), id: z.string().min(1).max(1024), expiresAt: z.number().finite() }).optional(),
   idpState: z.string().uuid().optional(), idpId: z.string().min(1).max(1024).optional(), idpOrganizationId: z.string().max(1024).optional(),
-  idpIntentId: z.string().max(1024).optional(), idpIntentToken: z.string().max(2048).optional(),
+  idpIntentId: z.string().max(1024).optional(), idpIntentToken: z.string().max(2048).optional(), idpLinkPending: z.boolean().optional(),
 });
 export type PendingSession = z.infer<typeof pendingSchema>;
 const authenticatedSchema = z.object({ mfaStartedAt: z.number().finite().nonnegative().optional(), sessionId: z.string().min(1).max(1024), sessionToken: z.string().min(1).max(2048), userId: z.string().min(1).max(1024), expiresAt: z.number().finite().positive().optional() });

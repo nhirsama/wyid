@@ -2,30 +2,58 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { AddHumanUserRequestSchema } from "@zitadel/proto/zitadel/user/v2/user_service_pb.js";
-import { UserSchema } from "@zitadel/proto/zitadel/user/v2/user_pb.js";
 import { usernamePattern } from "@/lib/auth";
 
 const mocks = vi.hoisted(() => ({
   addHumanUser: vi.fn(),
   listUsers: vi.fn(),
   addIDPLink: vi.fn(),
+  listIDPLinks: vi.fn(),
+  retrieveIdentityProviderIntent: vi.fn(),
+  getLoginSettings: vi.fn(),
+  getPasswordComplexitySettings: vi.fn(),
+  getActiveIdentityProviders: vi.fn(),
 }));
 
+vi.mock("@/server/config", () => ({ getConfig: () => ({ appUrl: "https://login.example.com", organizationId: "org-1" }) }));
 vi.mock("@/server/zitadel/sdk", () => ({
   getClients: () => ({
     user: {
       addHumanUser: mocks.addHumanUser,
       listUsers: mocks.listUsers,
       addIDPLink: mocks.addIDPLink,
+      listIDPLinks: mocks.listIDPLinks,
+      retrieveIdentityProviderIntent: mocks.retrieveIdentityProviderIntent,
+    },
+    settings: {
+      getLoginSettings: mocks.getLoginSettings,
+      getPasswordComplexitySettings: mocks.getPasswordComplexitySettings,
+      getActiveIdentityProviders: mocks.getActiveIdentityProviders,
+    },
+  }),
+  getOrganizationClients: () => ({
+    user: {
+      retrieveIdentityProviderIntent: mocks.retrieveIdentityProviderIntent,
     },
   }),
 }));
 
 import { normalizeIdpUsername, prepareIdpRegistration, zitadel } from "@/server/zitadel/service";
-import { tryAutoLinkIdentityProvider } from "@/server/identity-provider";
+import { linkVerifiedIdentityProvider } from "@/server/identity-provider";
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.getLoginSettings.mockResolvedValue({ settings: { allowExternalIdp: true, allowUsernamePassword: true, secondFactors: [], multiFactors: [] } });
+  mocks.getPasswordComplexitySettings.mockResolvedValue({ settings: { minLength: 8n } });
+  mocks.getActiveIdentityProviders.mockResolvedValue({
+    identityProviders: [{ id: "idp-gh", name: "GitHub", options: { isLinkingAllowed: true, isCreationAllowed: true } }],
+  });
+  mocks.retrieveIdentityProviderIntent.mockResolvedValue({
+    userId: "",
+    idpInformation: { idpId: "idp-gh", userId: "gh-1", userName: "octocat" },
+    addHumanUser: create(AddHumanUserRequestSchema, { username: "octocat", email: { email: "octocat@example.com" } }),
+  });
+  mocks.listIDPLinks.mockResolvedValue({ result: [] });
 });
 
 describe("IDP username normalization and registration preparation", () => {
@@ -73,80 +101,55 @@ describe("IDP username normalization and registration preparation", () => {
   });
 });
 
-describe("IDP auto-linking obeys ZITADEL options", () => {
-  const verifiedUser = create(UserSchema, {
-    userId: "existing-user",
-    username: "alice",
-    type: { case: "human", value: { email: { email: "alice@gmail.com", isVerified: true } } },
-  });
+describe("verified IDP linking requires ownership and live policy checks", () => {
+  const pending = {
+    sessionId: "session-id",
+    sessionToken: "session-token",
+    idpState: "00000000-0000-4000-8000-000000000000",
+    idpId: "idp-gh",
+    idpOrganizationId: "org-1",
+    idpIntentId: "intent-id",
+    idpIntentToken: "intent-token",
+    idpLinkPending: true,
+  };
 
-  it("auto-links by verified email when linkingAllowed and autoLinking=email", async () => {
-    mocks.listUsers.mockResolvedValue({ result: [verifiedUser] });
-    const linked = await tryAutoLinkIdentityProvider(
-      { id: "idp-google", name: "Google", type: "google", creationAllowed: true, autoCreation: true, linkingAllowed: true, autoLinking: "email" },
-      {
-        userId: "",
-        idpInformation: { idpId: "idp-google", userId: "google-sub", userName: "alice@gmail.com" },
-        addHumanUser: create(AddHumanUserRequestSchema, {
-          username: "alice@gmail.com",
-          email: { email: "alice@gmail.com", verification: { case: "isVerified", value: true } },
-        }),
-      } as never,
-      "org-1",
-    );
-    expect(linked).toBe("existing-user");
-    expect(mocks.addIDPLink).toHaveBeenCalledWith({
-      userId: "existing-user",
-      idpLink: { idpId: "idp-google", userId: "google-sub", userName: "alice@gmail.com" },
+  it("links the verified local user when provider linking is enabled and organizations match", async () => {
+    await linkVerifiedIdentityProvider(pending, "verified-user", "org-1");
+    expect(mocks.addIDPLink).toHaveBeenCalledExactlyOnceWith({
+      userId: "verified-user",
+      idpLink: { idpId: "idp-gh", userId: "gh-1", userName: "octocat" },
     });
   });
 
-  it("refuses email auto-linking when the external email is not verified", async () => {
-    const linked = await tryAutoLinkIdentityProvider(
-      { id: "idp-google", name: "Google", type: "google", creationAllowed: true, autoCreation: true, linkingAllowed: true, autoLinking: "email" },
-      {
-        userId: "",
-        idpInformation: { idpId: "idp-google", userId: "google-sub", userName: "alice@gmail.com" },
-        addHumanUser: create(AddHumanUserRequestSchema, {
-          username: "alice@gmail.com",
-          email: { email: "alice@gmail.com", verification: { case: "isVerified", value: false } },
-        }),
-      } as never,
-      "org-1",
-    );
-    expect(linked).toBe("");
-    expect(mocks.listUsers).not.toHaveBeenCalled();
+  it("rejects linking when linkingAllowed is disabled", async () => {
+    mocks.getActiveIdentityProviders.mockResolvedValue({
+      identityProviders: [{ id: "idp-gh", name: "GitHub", options: { isLinkingAllowed: false, isCreationAllowed: true } }],
+    });
+    await expect(linkVerifiedIdentityProvider(pending, "verified-user", "org-1")).rejects.toThrow("未开启账号关联");
     expect(mocks.addIDPLink).not.toHaveBeenCalled();
   });
 
-  it("auto-links by normalized username when linkingAllowed and autoLinking=username", async () => {
-    mocks.listUsers.mockResolvedValueOnce({ result: [] }).mockResolvedValueOnce({ result: [verifiedUser] });
-    const linked = await tryAutoLinkIdentityProvider(
-      { id: "idp-gh", name: "GitHub", type: "github", creationAllowed: true, autoCreation: true, linkingAllowed: true, autoLinking: "username" },
-      {
-        userId: "",
-        idpInformation: { idpId: "idp-gh", userId: "gh-1", userName: "alice@gmail.com" },
-        addHumanUser: create(AddHumanUserRequestSchema, { username: "alice@gmail.com" }),
-      } as never,
-      "org-1",
-    );
-    expect(linked).toBe("existing-user");
-    expect(mocks.addIDPLink).toHaveBeenCalledTimes(1);
+  it("rejects cross-organization linking", async () => {
+    await expect(linkVerifiedIdentityProvider(pending, "verified-user", "other-org")).rejects.toThrow("不属于本次登录要求的组织");
+    expect(mocks.addIDPLink).not.toHaveBeenCalled();
   });
 
-  it("does not auto-link when linkingAllowed is false", async () => {
-    const linked = await tryAutoLinkIdentityProvider(
-      { id: "idp-google", name: "Google", type: "google", creationAllowed: true, autoCreation: true, linkingAllowed: false, autoLinking: "email" },
-      {
-        userId: "",
-        idpInformation: { idpId: "idp-google", userId: "google-sub", userName: "alice@gmail.com" },
-        addHumanUser: create(AddHumanUserRequestSchema, {
-          email: { email: "alice@gmail.com", verification: { case: "isVerified", value: true } },
-        }),
-      } as never,
-      "org-1",
-    );
-    expect(linked).toBe("");
+  it("rejects external identities already linked to a different user", async () => {
+    mocks.retrieveIdentityProviderIntent.mockResolvedValue({
+      userId: "another-user",
+      idpInformation: { idpId: "idp-gh", userId: "gh-1", userName: "octocat" },
+    });
+    await expect(linkVerifiedIdentityProvider(pending, "verified-user", "org-1")).rejects.toThrow("已关联到其他账号");
     expect(mocks.addIDPLink).not.toHaveBeenCalled();
+  });
+
+  it("handles AlreadyExists cleanly for same user vs other user", async () => {
+    mocks.addIDPLink.mockRejectedValueOnce(new ConnectError("exists", Code.AlreadyExists));
+    mocks.listIDPLinks.mockResolvedValueOnce({ result: [{ idpId: "idp-gh", userId: "gh-1" }] });
+    await expect(linkVerifiedIdentityProvider(pending, "verified-user", "org-1")).resolves.toBeUndefined();
+
+    mocks.addIDPLink.mockRejectedValueOnce(new ConnectError("exists", Code.AlreadyExists));
+    mocks.listIDPLinks.mockResolvedValueOnce({ result: [] });
+    await expect(linkVerifiedIdentityProvider(pending, "verified-user", "org-1")).rejects.toThrow("已关联到其他账号");
   });
 });

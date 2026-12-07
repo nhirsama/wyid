@@ -3,6 +3,7 @@ import { create, type JsonObject, type MessageInitShape } from "@bufbuild/protob
 import type { Duration } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { makeReqCtx } from "@zitadel/client/v2";
+import type { App } from "@zitadel/proto/zitadel/app_pb.js";
 import { AutoLinkingOption } from "@zitadel/proto/zitadel/idp/v2/idp_pb.js";
 import { CreateSessionRequestSchema, SetSessionRequestSchema } from "@zitadel/proto/zitadel/session/v2/session_service_pb.js";
 import { CreateCallbackRequestSchema } from "@zitadel/proto/zitadel/oidc/v2/oidc_service_pb.js";
@@ -53,27 +54,119 @@ function safeRedirect(value: string, allowHttp?: boolean) {
   if ((url.protocol !== "https:" && !(url.protocol === "http:" && (allowHttp ?? localHttp))) || url.username || url.password) throw new Error("Invalid upstream redirect");
   return value;
 }
-async function findOidcApplication(clientId: string) {
-  if (!clientId) return undefined;
-  let projectOffset = 0n;
+type CachedOidcApp = { missing?: false; projectId: string; appId: string; name: string; expiresAt: number };
+type CachedOidcMiss = { missing: true; expiresAt: number };
+const OIDC_APP_CACHE_TTL_MS = 60_000;
+const OIDC_APP_MISS_TTL_MS = 30_000;
+const OIDC_APP_CACHE_MAX = 1_000;
+const oidcAppCache = new Map<string, CachedOidcApp | CachedOidcMiss>();
+const oidcAppInflight = new Map<string, Promise<App | undefined>>();
+
+function setOidcAppCache(clientId: string, entry: CachedOidcApp | CachedOidcMiss) {
+  oidcAppCache.delete(clientId);
+  if (oidcAppCache.size >= OIDC_APP_CACHE_MAX) {
+    const now = Date.now();
+    for (const [key, cached] of oidcAppCache) {
+      if (cached.expiresAt <= now) oidcAppCache.delete(key);
+    }
+    if (oidcAppCache.size >= OIDC_APP_CACHE_MAX) {
+      const oldest = oidcAppCache.keys().next().value;
+      if (oldest !== undefined) oidcAppCache.delete(oldest);
+    }
+  }
+  oidcAppCache.set(clientId, entry);
+}
+
+export function invalidateOidcApplicationCache(clientId?: string) {
+  if (clientId) oidcAppCache.delete(clientId);
+}
+
+export function clearOidcApplicationCache() {
+  oidcAppCache.clear();
+  oidcAppInflight.clear();
+}
+
+async function listAppsInProject(projectId: string, clientId: string): Promise<App | undefined> {
+  const now = Date.now();
+  let appOffset = 0n;
   for (;;) {
-    const projects = await getClients().management.listProjects({ query: { offset: projectOffset, limit: 100, asc: false }, queries: [] });
-    for (const project of projects.result) {
-      let appOffset = 0n;
-      for (;;) {
-        const apps = await getClients().management.listApps({ projectId: project.id, query: { offset: appOffset, limit: 100, asc: false }, queries: [] });
-        const match = apps.result.find(app => app.config.case === "oidcConfig" && app.config.value.clientId === clientId);
-        if (match) return match;
-        const next = appOffset + BigInt(apps.result.length);
-        if (!apps.result.length || next <= appOffset || next >= (apps.details?.totalResult ?? BigInt(apps.result.length))) break;
-        appOffset = next;
+    const apps = await getClients().management.listApps({ projectId, query: { offset: appOffset, limit: 100, asc: false }, queries: [] });
+    let match: App | undefined;
+    for (const app of apps.result) {
+      if (app.config.case === "oidcConfig" && app.config.value.clientId) {
+        setOidcAppCache(app.config.value.clientId, {
+          projectId,
+          appId: app.id,
+          name: app.name.trim(),
+          expiresAt: now + OIDC_APP_CACHE_TTL_MS,
+        });
+        if (app.config.value.clientId === clientId) match = app;
       }
     }
-    const next = projectOffset + BigInt(projects.result.length);
-    if (!projects.result.length || next <= projectOffset || next >= (projects.details?.totalResult ?? BigInt(projects.result.length))) break;
-    projectOffset = next;
+    if (match) return match;
+    const next = appOffset + BigInt(apps.result.length);
+    if (!apps.result.length || next <= appOffset || next >= (apps.details?.totalResult ?? BigInt(apps.result.length))) break;
+    appOffset = next;
   }
   return undefined;
+}
+
+async function scanOidcApplication(clientId: string): Promise<App | undefined> {
+  const inflight = oidcAppInflight.get(clientId);
+  if (inflight) return inflight;
+  const search = (async () => {
+    let projectOffset = 0n;
+    for (;;) {
+      const projects = await getClients().management.listProjects({ query: { offset: projectOffset, limit: 100, asc: false }, queries: [] });
+      for (const project of projects.result) {
+        const match = await listAppsInProject(project.id, clientId);
+        if (match) return match;
+      }
+      const next = projectOffset + BigInt(projects.result.length);
+      if (!projects.result.length || next <= projectOffset || next >= (projects.details?.totalResult ?? BigInt(projects.result.length))) break;
+      projectOffset = next;
+    }
+    setOidcAppCache(clientId, { missing: true, expiresAt: Date.now() + OIDC_APP_MISS_TTL_MS });
+    return undefined;
+  })();
+  oidcAppInflight.set(clientId, search);
+  try { return await search; }
+  finally { oidcAppInflight.delete(clientId); }
+}
+
+async function findOidcApplication(clientId: string, options: { fresh?: boolean } = {}): Promise<App | undefined> {
+  if (!clientId) return undefined;
+  const cached = oidcAppCache.get(clientId);
+  const now = Date.now();
+  if (cached && cached.expiresAt > now) {
+    if (!cached.missing) {
+      if (options.fresh) {
+        // Re-read live settings (e.g., devMode) directly in O(1) using the cached
+        // project/app locator instead of rescanning every project.
+        const management = getClients().management;
+        if (cached.appId && typeof management.getAppByID === "function") {
+          try {
+            const { app } = await management.getAppByID({ projectId: cached.projectId, appId: cached.appId });
+            if (app?.config.case === "oidcConfig" && app.config.value.clientId === clientId) {
+              setOidcAppCache(clientId, { projectId: cached.projectId, appId: app.id, name: app.name.trim(), expiresAt: Date.now() + OIDC_APP_CACHE_TTL_MS });
+              return app;
+            }
+          } catch (error) {
+            const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+            if (code !== Code.NotFound) throw error;
+          }
+          oidcAppCache.delete(clientId);
+        } else {
+          const match = await listAppsInProject(cached.projectId, clientId);
+          if (match) return match;
+          oidcAppCache.delete(clientId);
+        }
+      }
+    } else if (!options.fresh) {
+      return undefined;
+    }
+  }
+  return scanOidcApplication(clientId);
 }
 async function callbackAllowsHttp(request: AuthRequest) {
   const http = new URL(request.redirectUri).protocol === "http:";
@@ -81,7 +174,7 @@ async function callbackAllowsHttp(request: AuthRequest) {
   if (!http) return false;
   // Check before CreateCallback consumes the request. Unknown or unreadable
   // application settings must not grant an HTTP exemption, and are not MFA errors.
-  const app = await findOidcApplication(request.clientId).catch(() => undefined);
+  const app = await findOidcApplication(request.clientId, { fresh: true }).catch(() => undefined);
   if (!app) throw new AuthError("无法读取当前应用的开发模式，不允许使用 HTTP 回调。");
   if (app.config.case !== "oidcConfig" || app.config.value.devMode !== true) throw new AuthError("当前应用未开启开发模式，不允许使用 HTTP 回调。");
   return true;
@@ -174,6 +267,11 @@ export const zitadel = {
     return false;
   },
   async applicationName(clientId: string) {
+    if (!clientId) return "";
+    const cached = oidcAppCache.get(clientId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.missing ? "" : cached.name;
+    }
     try {
       return (await findOidcApplication(clientId))?.name.trim() || "";
     } catch {

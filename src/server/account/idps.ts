@@ -6,7 +6,7 @@ import { readIdpLinkGrant, writeIdpLinkGrant } from "@/server/session";
 import { getClients } from "@/server/zitadel/sdk";
 import { zitadel } from "@/server/zitadel/service";
 import { AccountError, assert } from "./errors";
-import { accountIdentity, userHasPassword, type Identity } from "./identity";
+import { accountIdentity, assertRecentAuthentication, userHasPassword, type Identity } from "./identity";
 
 async function hasOtherLoginMethod(identity: Identity, linkCount: number) {
   if (linkCount > 1) return true;
@@ -45,6 +45,7 @@ export async function listAccountIdentityProviders(identity: Identity): Promise<
 }
 
 export async function startAccountIdpLink(identity: Identity, idpId: string): Promise<{ url?: string; form?: { action: string; fields: Record<string, string> } }> {
+  assertRecentAuthentication(identity);
   const provider = identity.state.policy.identityProviders.find(item => item.id === idpId);
   assert(provider, 404, "idp_unavailable", "此身份提供者当前不可用。");
   assert(provider.linkingAllowed, 403, "idp_linking_disabled", "此身份提供者未开启账号关联。");
@@ -103,6 +104,7 @@ export async function completeAccountIdpLink(input: { state: string; idpIntentId
 }
 
 export async function removeAccountIdpLink(identity: Identity, input: { idpId: string; linkedUserId: string }) {
+  assertRecentAuthentication(identity);
   const links = await zitadel.listIdpLinks(identity.ref.userId);
   assert(links.some(link => link.idpId === input.idpId && link.userId === input.linkedUserId), 404, "idp_link_not_found", "未找到此关联账号，请刷新后重试。");
   assert(await hasOtherLoginMethod(identity, links.length), 400, "last_login_method", "至少需要保留一种登录方式，请先设置密码、通行密钥或其他第三方账号后再解绑。");

@@ -9,7 +9,7 @@ import { getConfig } from "@/server/config";
 import { clearAccountGrant, readAccountGrant, writeAccountGrant, writeAuthenticatedSession, type AccountGrant } from "@/server/session";
 import { getClients, getUserClients } from "@/server/zitadel/sdk";
 import { zitadel, type SessionRef } from "@/server/zitadel/service";
-import { accountIdentity, type Identity } from "./identity";
+import { accountIdentity, assertRecentAuthentication, type Identity } from "./identity";
 import { assert } from "./errors";
 
 const nativeFactors: Partial<Record<FactorType, Factor>> = { totp: "totp", webauthn: "u2f", "otp-email": "otpEmail", "otp-sms": "otpSms" };
@@ -162,6 +162,7 @@ export async function checkFactor(input: { code?: string; credential?: JsonObjec
   return finishCheck(identity, grant);
 }
 export async function removeFactor(identity: Identity, type: FactorType, id?: string) {
+  assertRecentAuthentication(identity);
   const methods = await authenticationMethods(identity);
   assert(methods.methods.some(method => method.type === type && (type !== "passkey" && type !== "webauthn" || method.id === id)), 404, "factor_not_found", "此验证方式不存在，请刷新后重试。");
   const client = getUserClients(identity.ref.sessionToken, identity.organizationId).user;

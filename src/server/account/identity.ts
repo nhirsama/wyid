@@ -7,6 +7,35 @@ import { AccountError } from "./errors";
 
 export type Identity = { ref: AuthenticatedSession; state: AuthenticationState; organizationId: string };
 
+/** High-sensitivity account mutations require a native authentication check within 10 minutes. */
+export const STEP_UP_WINDOW_MS = 10 * 60 * 1000;
+
+export function lastAuthenticationAt(session: AuthenticationState["session"]): number | undefined {
+  const factors = session.factors;
+  const now = Date.now();
+  const timestamps = [
+    factors?.password?.verifiedAt,
+    factors?.intent?.verifiedAt,
+    factors?.webAuthN?.verifiedAt,
+    factors?.totp?.verifiedAt,
+    factors?.otpEmail?.verifiedAt,
+    factors?.otpSms?.verifiedAt,
+  ]
+    .flatMap(value => {
+      if (!value) return [];
+      const ms = Number(value.seconds) * 1000 + value.nanos / 1_000_000;
+      return Number.isFinite(ms) && ms <= now + 5_000 ? [ms] : [];
+    });
+  return timestamps.length ? Math.max(...timestamps) : undefined;
+}
+
+export function assertRecentAuthentication(identity: Identity, windowMs = STEP_UP_WINDOW_MS) {
+  const verifiedAt = lastAuthenticationAt(identity.state.session);
+  if (verifiedAt === undefined || Date.now() - verifiedAt > windowMs) {
+    throw new AccountError(403, "reauthentication_required", "此操作需要近期身份验证，请重新登录后再试。");
+  }
+}
+
 export async function accountIdentity(allowFactorCheck = false): Promise<Identity> {
   const ref = await readAuthenticatedSession();
   if (!ref) throw new AccountError(401, "authentication_required", "登录会话已失效，请重新登录。");

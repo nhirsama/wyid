@@ -21,13 +21,19 @@ export default async function ResetPasswordPage({ searchParams }: { searchParams
   let policy: LoginPolicy | undefined;
   let failure: ReturnType<typeof actionError> | undefined;
   try {
-    const organizationId = await zitadel.organizationForUser(context.userId);
+    // Do not look up the user by userId on an unauthenticated GET request,
+    // which would reveal whether a userId exists. Follow ZITADEL Login V2:
+    // resolve the organization from orgID or the authorization request / default.
+    const organizationId = context.orgId && /^[A-Za-z0-9_-]{1,128}$/.test(context.orgId)
+      ? context.orgId
+      : await zitadel.organizationForAuth(context.authRequestId);
     policy = await zitadel.policy(organizationId);
   } catch (error) {
     failure = actionError(error);
   }
   const reloadQuery = new URLSearchParams({ userId: context.userId });
   if (context.authRequestId) reloadQuery.set("authRequest", context.authRequestId);
+  if (context.orgId) reloadQuery.set("orgID", context.orgId);
   if (context.code) reloadQuery.set("code", context.code);
   return <AuthPanel title="设置新密码">
     {!policy ? <div className="result-stack">

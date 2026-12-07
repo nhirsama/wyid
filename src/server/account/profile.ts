@@ -7,7 +7,7 @@ import { getClients, getUserClients } from "@/server/zitadel/sdk";
 import { zitadel } from "@/server/zitadel/service";
 import { AccountError, assert } from "./errors";
 import { persistRotation } from "./factors";
-import { accountProfile, userHasPassword, type Identity } from "./identity";
+import { accountProfile, assertRecentAuthentication, userHasPassword, type Identity } from "./identity";
 
 export async function updateProfile(identity: Identity, input: { displayName: string; preferredLanguage: string }) {
   assert(identity.state.user.type.case === "human", 400, "human_required", "此账号无法修改个人资料。");
@@ -44,6 +44,8 @@ export async function updateEmail(identity: Identity, input: { email: string; pa
   if (userHasPassword(identity.state.user, identity.state.session)) {
     assert(input.password, 400, "password_required", "请输入当前登录密码。");
     await persistRotation(identity, await zitadel.updateSession(identity.ref, { password: { password: input.password } }));
+  } else {
+    assertRecentAuthentication(identity);
   }
   const url = `${siteUrl("/verify-email", getConfig().appUrl)}?userID={{.UserID}}&code={{.Code}}&orgID={{.OrgID}}`;
   await getUserClients(identity.ref.sessionToken, identity.organizationId).user.setEmail({ userId: identity.ref.userId, email: input.email, verification: { case: "sendCode", value: { urlTemplate: url } } });
@@ -57,6 +59,7 @@ export async function updatePassword(identity: Identity, input: { currentPasswor
     assert(input.currentPassword, 400, "current_password_required", "请输入当前密码。");
     await getUserClients(identity.ref.sessionToken, identity.organizationId).user.setPassword({ userId: identity.ref.userId, newPassword: { password: input.password, changeRequired: false }, verification: { case: "currentPassword", value: input.currentPassword } });
   } else {
+    assertRecentAuthentication(identity);
     await getClients().user.setPassword({ userId: identity.ref.userId, newPassword: { password: input.password, changeRequired: false } });
   }
   return { updated: true, account: { ...accountProfile(await zitadel.user(identity.ref.userId), identity.state.session), hasPassword: true } };

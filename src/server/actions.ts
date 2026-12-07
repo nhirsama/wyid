@@ -16,9 +16,10 @@ import { redirectToApp } from "./redirect";
 import { consentToken, matchesConsentToken } from "./consent";
 import { readPasskeyAccount, writePasskeyAccount } from "./passkey-account";
 import { classifyCallbackError } from "./zitadel/errors";
-import { inspectIdentityProvider, tryAutoLinkIdentityProvider } from "./identity-provider";
+import { inspectIdentityProvider, linkVerifiedIdentityProvider } from "./identity-provider";
+import { enforceRateLimit } from "./rate-limit";
 
-const contextSchema = z.object({ authRequestId: z.string().min(1).max(1024).optional(), userId: z.string().min(1).max(1024).optional(), loginHint: z.string().trim().max(320).optional() });
+const contextSchema = z.object({ authRequestId: z.string().min(1).max(1024).optional(), userId: z.string().min(1).max(1024).optional(), orgId: z.string().min(1).max(1024).optional(), loginHint: z.string().trim().max(320).optional() });
 function context(raw: AuthContext) { return contextSchema.parse(raw); }
 const keyMethodSchema = z.literal("u2f");
 const otpMethodSchema = z.enum(["otpEmail", "otpSms"]);
@@ -114,6 +115,19 @@ async function callback(pending: PendingSession, state: AuthenticationState, req
 }
 async function finish(pending: PendingSession, state: AuthenticationState): Promise<ActionResult> {
   if (state.step !== "complete") return await deferAuthentication(pending, state);
+  if (pending.idpLinkPending) {
+    await linkVerifiedIdentityProvider(pending, state.userId, state.user.details?.resourceOwner);
+    pending = {
+      ...pending,
+      idpLinkPending: undefined,
+      idpState: undefined,
+      idpId: undefined,
+      idpOrganizationId: undefined,
+      idpIntentId: undefined,
+      idpIntentToken: undefined,
+    };
+    await writePendingSession(pending);
+  }
   if (!pending.authRequestId) {
     await rememberAuthentication(pending, state);
     await clearPendingSession();
@@ -181,6 +195,7 @@ async function beginLogin(input: PrimaryLoginInput, ctx: ReturnType<typeof conte
     }
     search = userId ? { case: "userId", value: userId } : { case: "loginName", value: loginName! };
   } else search = { case: "loginName", value: input.loginName };
+  await enforceRateLimit(input.passkey ? "passkey-login" : "password-login", undefined, { ipLimit: 30, ipWindowMs: 300_000 });
   const mfaStartedAt = Date.now();
   const options = await sessionOptions(input.passkey ? policy.multiFactorLifetimeMs : policy.passwordLifetimeMs);
   let created: Awaited<ReturnType<typeof zitadel.createSession>>;
@@ -197,19 +212,20 @@ async function beginLogin(input: PrimaryLoginInput, ctx: ReturnType<typeof conte
     // Only a rejected password/account check is a credentials error, not a
     // failed policy/session read or an unavailable authentication service.
     if (!input.passkey && (code === 5 || code === 16)) return { ...actionError(error), message: "账号或密码错误" };
+    if (input.passkey && (code === 5 || code === 9 || code === 16)) return { ...actionError(error), message: "无法使用通行密钥登录，请检查账号或确认已登记通行密钥。" };
     throw error;
+  }
+  const passkeyChallengeOptions = input.passkey ? created.challenges?.webAuthN?.publicKeyCredentialRequestOptions : undefined;
+  if (input.passkey && !passkeyChallengeOptions) {
+    await deleteStaleSession(created);
+    throw new AuthError("无法使用通行密钥登录，请检查账号或确认已登记通行密钥。");
   }
   await cleanupReplacedSessions(created.sessionId);
   await clearAuthenticatedSession();
   const pending = { sessionId: created.sessionId, sessionToken: created.sessionToken, authRequestId: auth?.id, mfaStartedAt };
   if (input.passkey) {
-    const options = created.challenges?.webAuthN?.publicKeyCredentialRequestOptions;
-    if (!options) {
-      await clearPendingSession();
-      throw new AuthError("ZITADEL 未返回通行密钥挑战，请检查账号是否已登记通行密钥。");
-    }
     await writePendingSession({ ...pending, passkeyPending: true });
-    return { ok: true, options: options as Record<string, unknown> };
+    return { ok: true, options: passkeyChallengeOptions as Record<string, unknown> };
   }
   return await finishOrFactor(pending);
 }
@@ -379,6 +395,7 @@ export async function resendLoginEmail(rawContext: AuthContext): Promise<ActionR
     const pending = await pendingFor(context(rawContext));
     const state = await inspectPending(pending);
     if (state.step !== "verify-email") throw new AuthError("此登录会话不需要验证邮箱。");
+    await enforceRateLimit("resend-email", state.userId, { limit: 1, windowMs: 60_000, ipLimit: 10, ipWindowMs: 600_000 });
     await zitadel.sendEmailCode(state.userId, pending.authRequestId);
     return { ok: true, message: "验证邮件已重新发送。" };
   } catch (error) { return actionError(error); }
@@ -437,6 +454,7 @@ export async function resumeAccountAuthentication() {
 export async function register(raw: unknown, rawContext: AuthContext): Promise<ActionResult> {
   try {
     const input = registerSchema.parse(raw); const ctx = context(rawContext);
+    await enforceRateLimit("register", undefined, { ipLimit: 10, ipWindowMs: 600_000 });
     const organizationId = await zitadel.organizationForAuth(ctx.authRequestId);
     const policy = await zitadel.policy(organizationId);
     // Re-read the live policy on submission; hiding the link is not sufficient
@@ -444,13 +462,16 @@ export async function register(raw: unknown, rawContext: AuthContext): Promise<A
     if (!canRegisterWithPassword(policy)) throw new AuthError("当前未开放密码账号注册。");
     if (!passwordMeetsPolicy(input.password, policy.passwordPolicy)) throw new AuthError(passwordPolicyMessage(policy.passwordPolicy));
     const userId = await zitadel.register(input, organizationId, ctx.authRequestId);
-    await clearPendingSession();
+    // Replace any previous login flow with a narrow unauthenticated email-verification
+    // binding so resendEmail can only act for the browser that initiated registration.
+    await writePendingSession({ authRequestId: ctx.authRequestId, sessionId: "", sessionToken: "", userId });
     return { ok: true, message: "账号已创建。验证邮件已发送，请打开邮件中的链接完成验证。", redirect: `/verify-email?userId=${encodeURIComponent(userId)}${ctx.authRequestId ? `&authRequest=${encodeURIComponent(ctx.authRequestId)}` : ""}` };
   } catch (error) { return actionError(error); }
 }
 export async function requestPasswordReset(raw: unknown, rawContext: AuthContext): Promise<ActionResult> {
   try {
     const input = forgotPasswordSchema.parse(raw); const ctx = context(rawContext);
+    await enforceRateLimit("password-reset-request", input.loginName, { limit: 3, windowMs: 600_000, ipLimit: 15, ipWindowMs: 600_000 });
     const organizationId = await zitadel.organizationForAuth(ctx.authRequestId);
     const policy = await zitadel.policy(organizationId);
     if (!policy.passwordReset) throw new AuthError("此组织未开放密码重置。");
@@ -464,11 +485,32 @@ export async function resetPassword(raw: unknown, rawContext: AuthContext): Prom
   try {
     const input = resetPasswordSchema.parse(raw); const ctx = context(rawContext);
     if (!ctx.userId) throw new AuthError("重置链接缺少账号标识，请重新打开重置邮件。");
-    const organizationId = await zitadel.organizationForUser(ctx.userId);
+    await enforceRateLimit("password-reset-confirm", undefined, { ipLimit: 15, ipWindowMs: 600_000 });
+    let organizationId: string | undefined;
+    try {
+      organizationId = await zitadel.organizationForUser(ctx.userId);
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      if (code === 5 || error instanceof AuthError) {
+        // Fall back to the request/default organization so policy validation
+        // behaves identically for missing or non-human userIds.
+        organizationId = ctx.orgId && /^[A-Za-z0-9_-]{1,128}$/.test(ctx.orgId)
+          ? ctx.orgId
+          : await zitadel.organizationForAuth(ctx.authRequestId);
+      } else {
+        throw error;
+      }
+    }
     const policy = await zitadel.policy(organizationId);
     if (!policy.passwordReset) throw new AuthError("此组织未开放密码重置。");
     if (!passwordMeetsPolicy(input.password, policy.passwordPolicy)) throw new AuthError(passwordPolicyMessage(policy.passwordPolicy));
-    await zitadel.resetPassword(ctx.userId, input.password, input.code);
+    try {
+      await zitadel.resetPassword(ctx.userId, input.password, input.code);
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      if (code === 5 || code === 9 || code === 16) return { ...actionError(error), message: "重置验证码无效或已过期，请重新获取重置邮件。" };
+      throw error;
+    }
     return { ok: true, message: "密码已更新。" };
   } catch (error) { return actionError(error); }
 }
@@ -480,15 +522,27 @@ export async function verifyEmail(raw: unknown, rawContext: AuthContext): Promis
     const input = verifyEmailSchema.parse(raw);
     const ctx = context(rawContext);
     if (!ctx.userId) throw new AuthError("验证链接缺少账号标识。");
+    await enforceRateLimit("verify-email", undefined, { ipLimit: 20, ipWindowMs: 600_000 });
     await zitadel.verifyEmail(ctx.userId, input.code);
     const pending = await readPendingSession();
     if (pending?.userId === ctx.userId && pending.authRequestId === ctx.authRequestId && pending.sessionId && pending.sessionToken) return await finishOrFactor(pending);
+    if (pending?.userId === ctx.userId && !pending.sessionId) await clearPendingSession();
     return { ok: true, message: "邮箱已验证。" };
   }
   catch (error) { return actionError(error); }
 }
 export async function resendEmail(rawContext: AuthContext): Promise<ActionResult> {
-  try { const ctx = context(rawContext); if (!ctx.userId) throw new AuthError("验证链接缺少账号标识。"); await zitadel.sendEmailCode(ctx.userId, ctx.authRequestId); return { ok: true, message: "验证邮件已重新发送。" }; }
+  try {
+    const ctx = context(rawContext);
+    if (!ctx.userId) throw new AuthError("验证链接缺少账号标识。");
+    const pending = await readPendingSession();
+    if (!pending || pending.userId !== ctx.userId || (pending.authRequestId && ctx.authRequestId && pending.authRequestId !== ctx.authRequestId)) {
+      throw new AuthError("验证会话已过期，请重新登录后获取验证邮件。");
+    }
+    await enforceRateLimit("resend-email", ctx.userId, { limit: 1, windowMs: 60_000, ipLimit: 10, ipWindowMs: 600_000 });
+    await zitadel.sendEmailCode(ctx.userId, ctx.authRequestId);
+    return { ok: true, message: "验证邮件已重新发送。" };
+  }
   catch (error) { return actionError(error); }
 }
 export async function chooseIdentityProvider(raw: unknown, rawContext: AuthContext): Promise<ActionResult> {
@@ -529,9 +583,10 @@ export async function completeIdentityProvider(raw: unknown): Promise<ActionResu
     if (!pending?.idpState || pending.idpState !== input.state) throw new AuthError("身份提供方登录状态无效，请重新开始。");
     const { policy, provider, result, organizationId } = await inspectIdentityProvider(pending, input);
     let userId = result.userId;
-    if (!userId) userId = await tryAutoLinkIdentityProvider(provider, result, organizationId);
-    if (!userId && result.addHumanUser && provider.creationAllowed && provider.autoCreation) userId = (await zitadel.registerIdpUser(result.addHumanUser, organizationId)).userId;
-    else if (!userId && result.addHumanUser && provider.creationAllowed) {
+    const canCreate = Boolean(result.addHumanUser && provider.creationAllowed);
+    const canLink = Boolean(provider.linkingAllowed && policy.password && result.idpInformation?.userId);
+    if (!userId && canCreate && provider.autoCreation) userId = (await zitadel.registerIdpUser(result.addHumanUser!, organizationId)).userId;
+    else if (!userId && (canCreate || canLink)) {
       await writePendingSession({ ...pending, idpIntentId: input.idpIntentId, idpIntentToken: input.idpIntentToken });
       return { ok: true, redirect: `/idp/confirm?state=${encodeURIComponent(input.state)}` };
     }
@@ -542,6 +597,60 @@ export async function completeIdentityProvider(raw: unknown): Promise<ActionResu
     const session = options ? await zitadel.createSession(checks, undefined, options) : await zitadel.createSession(checks);
     await deleteStaleSession(await readAuthenticatedSession(), session.sessionId);
     return await finishOrFactor({ ...session, authRequestId: pending.authRequestId, mfaStartedAt });
+  } catch (error) { return actionError(error); }
+}
+export async function linkIdentityProviderAccount(raw: unknown): Promise<ActionResult> {
+  try {
+    const input = loginSchema.extend({ state: z.string().uuid() }).parse(raw);
+    await enforceRateLimit("password-login", undefined, { ipLimit: 30, ipWindowMs: 300_000 });
+    const pending = await readPendingSession();
+    if (!pending || pending.idpState !== input.state || !pending.idpIntentId || !pending.idpIntentToken) {
+      throw new AuthError("身份提供方关联请求已过期，请重新开始。");
+    }
+    const { policy, provider, result, organizationId } = await inspectIdentityProvider(pending, {
+      idpIntentId: pending.idpIntentId,
+      idpIntentToken: pending.idpIntentToken,
+    });
+    if (!provider.linkingAllowed) throw new AuthError("此身份提供方当前未开启账号关联。");
+    if (!policy.password) throw new AuthError("此组织未启用密码登录，请先登录账号后再在账号设置中关联。");
+    if (!result.idpInformation?.userId) throw new AuthError("身份提供方未返回有效的用户标识，请重新开始。");
+    if (result.userId) throw new AuthError("此第三方账号已关联，请刷新页面后继续登录。");
+    const mfaStartedAt = Date.now();
+    const options = await sessionOptions(policy.passwordLifetimeMs);
+    let created: Awaited<ReturnType<typeof zitadel.createSession>>;
+    try {
+      const checks = { user: { search: { case: "loginName" as const, value: input.loginName } }, password: { password: input.password } };
+      created = options ? await zitadel.createSession(checks, undefined, options) : await zitadel.createSession(checks);
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      if (code === 5 || code === 16) return { ...actionError(error), message: "账号或密码错误" };
+      throw error;
+    }
+    const linkedPending: PendingSession = {
+      ...pending,
+      sessionId: created.sessionId,
+      sessionToken: created.sessionToken,
+      userId: undefined,
+      mfaStartedAt,
+      idpLinkPending: true,
+    };
+    let state: AuthenticationState;
+    try {
+      state = await inspectPending(linkedPending);
+    } catch (error) {
+      await deleteStaleSession(created);
+      throw error;
+    }
+    if (organizationId && state.user.details?.resourceOwner && state.user.details.resourceOwner !== organizationId) {
+      await deleteStaleSession(created);
+      throw new AuthError("当前账号不属于本次登录要求的组织，无法关联。");
+    }
+    await cleanupReplacedSessions(created.sessionId);
+    await clearAuthenticatedSession();
+    await writePendingSession({ ...linkedPending, userId: state.userId });
+    // Link executes inside finish() ONLY once state.step === "complete"
+    // (after any required MFA, email verification, or password change).
+    return await finish({ ...linkedPending, userId: state.userId }, state);
   } catch (error) { return actionError(error); }
 }
 export async function confirmIdentityProviderRegistration(raw: unknown): Promise<ActionResult> {

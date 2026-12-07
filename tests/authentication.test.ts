@@ -92,8 +92,19 @@ describe("native ZITADEL authentication gate", () => {
   it("does not accept a fresh UV key as a second factor if neither passkey policy is enabled", () => {
     expect(step({ webAuthN: { verifiedAt: at(), userVerified: true } as Factors["webAuthN"] }, ["totp"], { passkey: false, userVerifiedKey: false, factors: ["totp"] }).step).toBe("mfa");
   });
-  it("classifies a passkey-only primary login as local even after its MFA freshness expires", () => {
-    expect(step({ password: undefined, webAuthN: { verifiedAt: at(120_001), userVerified: true } as Factors["webAuthN"] }, [], { forceMfa: false, forceMfaLocalOnly: true, factors: ["totp"] })).toEqual({ step: "mfa", methods: ["totp"], needsEnrollment: true });
+  it.each([
+    { multiFactorLifetimeMs: 120_000 },
+    { multiFactorLifetimeMs: -1 },
+    { multiFactorLifetimeMs: 0 },
+  ])("expires a passkey-only primary login according to multiFactorLifetimeMs: %j", overrides => {
+    expect(() => step({ password: undefined, webAuthN: { verifiedAt: at(120_001), userVerified: true } as Factors["webAuthN"] }, [], overrides)).toThrow("请先完成");
+    expect(() => step({ password: undefined, webAuthN: { verifiedAt: at(120_001), userVerified: true } as Factors["webAuthN"] }, [], { ...overrides, forceMfa: false, forceMfaLocalOnly: true, factors: ["totp"] })).toThrow("请先完成");
+  });
+  it("allows a zero-lifetime passkey-only login only when verified during the current flow", () => {
+    const zero = { ...policy, multiFactorLifetimeMs: 0 };
+    const passkey = native({ password: undefined, webAuthN: { verifiedAt: at(), userVerified: true } as Factors["webAuthN"] });
+    expect(authenticationStep(passkey, human(), zero, [], false, now.getTime() - 1).step).toBe("complete");
+    expect(() => authenticationStep(passkey, human(), zero, [])).toThrow("请先完成");
   });
   it("zero lifetime accepts only a native check made during this login flow", () => {
     const flowStart = now.getTime() - 500;
@@ -181,11 +192,15 @@ describe("native proof reuse and persistence deadlines", () => {
     vi.advanceTimersByTime(10_000);
     expect(authenticationExpiresAt(current)).toBe(now.getTime() + 30_000);
   });
-  it("does not turn an MFA deadline or missing native expiration into an invented persistence duration", () => {
+  it("uses multiFactorLifetimeMs for passkey-only persistence and keeps the longer primary deadline when combined with password", () => {
     expect(authenticationExpiresAt(state())).toBeUndefined();
     expect(authenticationExpiresAt(state({}, { passwordLifetimeMs: 0 }))).toBeUndefined();
-    const passkey = state({ password: undefined, webAuthN: { verifiedAt: at(), userVerified: true } as Factors["webAuthN"] });
-    expect(authenticationExpiresAt(passkey)).toBeUndefined();
+    const passkey = state({ password: undefined, webAuthN: { verifiedAt: at(5_000), userVerified: true } as Factors["webAuthN"] });
+    expect(authenticationExpiresAt(passkey)).toBe(now.getTime() + 115_000);
+    expect(authenticationExpiresAt(state({ password: undefined, webAuthN: { verifiedAt: at(), userVerified: true } as Factors["webAuthN"] }, { multiFactorLifetimeMs: 0 }))).toBeUndefined();
+    expect(authenticationExpiresAt(state({ password: undefined, webAuthN: { verifiedAt: at(), userVerified: true } as Factors["webAuthN"] }, { multiFactorLifetimeMs: undefined }))).toBeUndefined();
+    const combined = state({ password: { verifiedAt: at(5_000) } as Factors["password"], webAuthN: { verifiedAt: at(5_000), userVerified: true } as Factors["webAuthN"] }, { passwordLifetimeMs: 600_000, multiFactorLifetimeMs: 120_000 });
+    expect(authenticationExpiresAt(combined)).toBe(now.getTime() + 595_000);
   });
 });
 

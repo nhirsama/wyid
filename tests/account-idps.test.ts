@@ -126,4 +126,13 @@ describe("account identity provider linking and unlinking", () => {
     expect(await removeAccountIdpLink(passwordless, { idpId: "idp-google", linkedUserId: "g-1" })).toEqual({ removed: true });
     expect(mocks.removeIdpLink).toHaveBeenCalledWith("user", "idp-google", "g-1");
   });
+
+  it("requires recent authentication before starting or removing an IDP link", async () => {
+    const stale = identityWithProviders();
+    stale.state.session.factors!.password!.verifiedAt = { $typeName: "google.protobuf.Timestamp", seconds: BigInt(Math.floor((Date.now() - 11 * 60_000) / 1000)), nanos: 0 };
+    await expect(startAccountIdpLink(stale, "idp-google")).rejects.toMatchObject({ status: 403, code: "reauthentication_required" });
+    await expect(removeAccountIdpLink(stale, { idpId: "idp-google", linkedUserId: "g-1" })).rejects.toMatchObject({ status: 403, code: "reauthentication_required" });
+    expect(mocks.startIdp).not.toHaveBeenCalled();
+    expect(mocks.removeIdpLink).not.toHaveBeenCalled();
+  });
 });

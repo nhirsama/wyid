@@ -44,7 +44,7 @@ export type LoginPolicy = {
 export function canRegisterWithPassword(policy: Pick<LoginPolicy, "registration" | "password">) {
   return policy.registration === true && policy.password === true;
 }
-export type AuthContext = { authRequestId?: string; userId?: string; code?: string; loginHint?: string };
+export type AuthContext = { authRequestId?: string; userId?: string; orgId?: string; code?: string; loginHint?: string };
 export type ActionResult = { ok: true; message?: string; redirect?: string; form?: { action: string; fields: Record<string, string> } } | { ok: false; message: string; requestId?: string };
 export type ChallengeResult = (ActionResult & { options?: Record<string, unknown>; secret?: string; uri?: string });
 export type PasskeyChallengeResult = ChallengeResult & { discoverUser?: boolean };
@@ -61,7 +61,7 @@ export function authContext(params: SearchParams): AuthContext {
   const read = (name: string, max = 1024) => typeof params[name] === "string" ? params[name].slice(0, max) : undefined;
   return {
     authRequestId: read("authRequest") || read("authRequestId"), userId: read("userID") || read("userId"),
-    code: read("code", 256), loginHint: read("loginHint", 320),
+    orgId: read("orgID") || read("orgId"), code: read("code", 256), loginHint: read("loginHint", 320),
   };
 }
 export function passwordHint(policy: PasswordPolicy) {

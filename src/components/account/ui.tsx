@@ -52,18 +52,24 @@ export function useTask() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [loginRequired, setLoginRequired] = useState(false);
+  const [reauth, setReauth] = useState(false);
   async function run(action: () => Promise<void>, success = "") {
     if (running.current) return;
     running.current = true;
-    setBusy(true); setError(""); setMessage(""); setLoginRequired(false);
+    setBusy(true); setError(""); setMessage(""); setLoginRequired(false); setReauth(false);
     try { await action(); if (success) setMessage(success); }
-    catch (error) { setError(error instanceof Error ? error.message : "操作失败，请重试。"); setLoginRequired(error instanceof ApiError && ["authentication_required", "authentication_incomplete", "session_expired", "session_mismatch", "step_up_required"].includes(error.code)); }
+    catch (error) {
+      setError(error instanceof Error ? error.message : "操作失败，请重试。");
+      const code = error instanceof ApiError ? error.code : "";
+      setLoginRequired(["authentication_required", "authentication_incomplete", "session_expired", "session_mismatch", "step_up_required", "reauthentication_required"].includes(code));
+      setReauth(code === "reauthentication_required" || code === "step_up_required");
+    }
     finally { running.current = false; setBusy(false); }
   }
-  return { busy, error, message, loginRequired, run, clear: () => { setError(""); setMessage(""); setLoginRequired(false); } };
+  return { busy, error, message, loginRequired, reauth, run, clear: () => { setError(""); setMessage(""); setLoginRequired(false); setReauth(false); } };
 }
 export function TaskNotice({ task }: { task: ReturnType<typeof useTask> }) {
-  return <>{task.error && <Notice kind="error">{task.error}{task.loginRequired && <Link href="/login">重新登录</Link>}</Notice>}{task.message && <Notice kind="success">{task.message}</Notice>}</>;
+  return <>{task.error && <Notice kind="error">{task.error}{task.loginRequired && <Link href={task.reauth ? "/login?reauth=1" : "/login"}>重新登录</Link>}</Notice>}{task.message && <Notice kind="success">{task.message}</Notice>}</>;
 }
 export const formValue = (form: HTMLFormElement, name: string) => String(new FormData(form).get(name) || "");
 export const formatDate = (value: string) => value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—";

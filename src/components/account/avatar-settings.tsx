@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { PencilSimple } from "@phosphor-icons/react";
 import { api } from "@/lib/account/api";
-import { avatarFileError } from "@/lib/account/avatar";
+import { AVATAR_ACCEPT, avatarFileError } from "@/lib/account/avatar";
 import type { Account } from "@/lib/account/types";
 import { Avatar } from "./avatar";
 import { Submit, TaskNotice, useTask } from "./ui";
@@ -32,7 +32,7 @@ export function AvatarSettings({ account, onAccount }: { account: Account; onAcc
         <Avatar account={account} size={192} previewUrl={selection?.preview} />
         <span className="avatar-edit-badge"><PencilSimple size={15} aria-hidden="true" />更换头像</span>
       </button>
-      <input ref={inputRef} className="avatar-file-input" type="file" name="file" aria-label="选择头像图片" accept="image/*" hidden disabled={task.busy} onChange={event => {
+      <input ref={inputRef} className="avatar-file-input" type="file" name="file" aria-label="选择头像图片" accept={AVATAR_ACCEPT} hidden disabled={task.busy} onChange={event => {
         task.clear();
         const file = event.currentTarget.files?.[0];
         if (!file) { setSelection(null); return; }

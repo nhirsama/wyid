@@ -1,7 +1,14 @@
-import { AVATAR_MAX_BYTES, avatarFileError } from "@/lib/account/avatar";
+import { AVATAR_MAX_BYTES, avatarFileError, detectAvatarImageType, type AvatarMimeType } from "@/lib/account/avatar";
 import { assert, AccountError } from "./errors";
 
-/** Parse a bounded multipart request in memory; ZITADEL stores the image. */
+const extensions: Record<AvatarMimeType, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+
+/** Parse a bounded multipart request in memory and verify image magic bytes before forwarding to ZITADEL. */
 export async function avatarFile(request: Request): Promise<File> {
   const maxBody = 1024 * 1024;
   assert(Number(request.headers.get("content-length") || 0) <= maxBody, 413, "request_too_large", "上传内容过大，请选择不超过 512 KiB 的头像图片。");
@@ -30,5 +37,9 @@ export async function avatarFile(request: Request): Promise<File> {
   const file = files[0];
   const error = avatarFileError(file);
   assert(!error, file.size > AVATAR_MAX_BYTES ? 413 : 400, "invalid_avatar", error);
-  return file;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const detected = detectAvatarImageType(bytes);
+  assert(detected, 400, "invalid_avatar", "头像文件内容无效，仅支持 PNG、JPEG、WebP 或 GIF 图片。");
+  assert(detected === file.type.trim().toLowerCase(), 400, "invalid_avatar", "头像文件格式与实际内容不匹配，请重新选择图片。");
+  return new File([bytes], `avatar.${extensions[detected]}`, { type: detected });
 }

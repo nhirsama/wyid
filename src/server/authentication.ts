@@ -41,7 +41,7 @@ export function authenticationStep(session: Session, user: User, policy: LoginPo
   const password = checked(factors?.password, policy.passwordLifetimeMs, mfaStartedAt);
   const external = checked(factors?.intent, policy.externalLoginLifetimeMs, mfaStartedAt);
   const verifiedKey = factors?.webAuthN?.userVerified === true && checked(factors.webAuthN, policy.multiFactorLifetimeMs, mfaStartedAt);
-  if (!password && !external && !(policy.passkey && factors?.webAuthN?.userVerified === true && checked(factors.webAuthN))) throw new AuthError("请先完成密码、通行密钥或身份提供方验证。");
+  if (!password && !external && !(policy.passkey && verifiedKey)) throw new AuthError("请先完成密码、通行密钥或身份提供方验证。");
   if (user.type.case !== "human") throw new AuthError("此账号无法使用网页登录。");
   const complete = { step: "complete" as const, methods: [], needsEnrollment: false };
   if (password && user.type.value.passwordChangeRequired) return { ...complete, step: "password-change" };
@@ -50,7 +50,7 @@ export function authenticationStep(session: Session, user: User, policy: LoginPo
   // A user-verified Passkey supplies both factors in a single ceremony.
   if (verifiedKey && (policy.passkey || policy.userVerifiedKey)) return complete;
   const methods = [...new Set(enrolled.filter(method => factorSchema.safeParse(method).success && policy.factors.includes(method)))];
-  const local = password || (factors?.webAuthN?.userVerified === true && checked(factors.webAuthN));
+  const local = password || (policy.passkey && verifiedKey);
   const forced = local ? policy.forceMfa || policy.forceMfaLocalOnly : policy.forceMfa && !policy.forceMfaLocalOnly;
   if (!requireMfa && !forced && methods.length === 0) return complete;
   const verified = methods.some(method => {
@@ -102,9 +102,10 @@ export function authenticationExpiresAt(state: AuthenticationState): number | un
   };
   primary(factors?.password, policy.passwordLifetimeMs);
   primary(factors?.intent, policy.externalLoginLifetimeMs);
-  // MFA deadlines require step-up/re-authentication, not immediate deletion of
-  // the current completed login (which may have supplied a fresh second factor).
-  if (policy.passkey && factors?.webAuthN?.userVerified) primary(factors.webAuthN);
+  // A passkey-only session expires with multiFactorLifetimeMs; when combined with
+  // a valid password or external check, Math.max keeps the longer primary deadline
+  // so an expired MFA check prompts for step-up rather than deleting the session.
+  if (policy.passkey && factors?.webAuthN?.userVerified) primary(factors.webAuthN, policy.multiFactorLifetimeMs);
   const expiresAt = Math.min(session.expirationDate ? timestampMs(session.expirationDate) : Infinity, deadlines.length ? Math.max(...deadlines) : Infinity);
   return Number.isFinite(expiresAt) ? expiresAt : undefined;
 }

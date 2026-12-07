@@ -96,6 +96,13 @@ describe("native application ownership", () => {
     await expect(new Applications(identityFixture()).rotate("project:app")).rejects.toMatchObject({ code: "public_client" });
     expect(mocks.user.regenerateOIDCClientSecret).not.toHaveBeenCalled();
   });
+  it("requires recent authentication before rotating an OIDC client secret", async () => {
+    const stale = identityFixture();
+    stale.state.session.factors!.password!.verifiedAt = { $typeName: "google.protobuf.Timestamp", seconds: BigInt(Math.floor((Date.now() - 11 * 60_000) / 1000)), nanos: 0 };
+    mocks.user.getAppByID.mockResolvedValue({ app: app(OIDCAppType.OIDC_APP_TYPE_WEB) });
+    await expect(new Applications(stale).rotate("project:app")).rejects.toMatchObject({ status: 403, code: "reauthentication_required" });
+    expect(mocks.user.regenerateOIDCClientSecret).not.toHaveBeenCalled();
+  });
 });
 describe("OIDC configuration and validation", () => {
   it("sets the runtime login URI, code flow, PKCE-compatible SPA and web auth, and explicit devMode", () => {
