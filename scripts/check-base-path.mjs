@@ -153,7 +153,7 @@ async function checkPortalBrowser(origin, basePath, jwt) {
   const { expect } = await import("@playwright/test");
   const context = await browser.newContext();
   try {
-    await context.addCookies([{ name: "__Host-wyid-session", value: jwt, domain: new URL(fixtureOrigin).hostname, path: "/", secure: true, httpOnly: true, sameSite: "Lax" }]);
+    await context.addCookies([{ name: "__Host-wyid-s-0", value: jwt, domain: new URL(fixtureOrigin).hostname, path: "/", secure: true, httpOnly: true, sameSite: "Lax" }]);
     // Keep the browser at the configured public origin, while sending every
     // request to the local production server. No real identity service or
     // public network is involved; the actual Next client is left unchanged.
@@ -172,7 +172,7 @@ async function checkPortalBrowser(origin, basePath, jwt) {
     page.on("pageerror", error => failures.push(error.message));
     page.on("request", request => {
       if (request.isNavigationRequest()) documents.push(request.url());
-      if (request.url().includes("/api/account/apps")) reads.push(request.url());
+      if (request.url().includes("/api/u/0/apps")) reads.push(request.url());
       if (new URL(request.url()).origin === fixtureOrigin) {
         try { checkUrl(request.url(), fixtureOrigin, basePath, "Browser request"); }
         catch (error) { failures.push(error.message); }
@@ -181,24 +181,24 @@ async function checkPortalBrowser(origin, basePath, jwt) {
     page.on("response", response => { if (response.url().startsWith(fixtureOrigin) && response.status() >= 400) failures.push(`${response.status()} ${response.url()}`); });
     // Enter through the real authenticated landing route. Direct portal links
     // cannot detect redirects that lose the runtime prefix during hydration.
-    await page.goto(`${fixtureOrigin}${basePath}/account`);
-    await expect(page).toHaveURL(`${fixtureOrigin}${basePath}/account/apps`);
+    await page.goto(`${fixtureOrigin}${basePath}/u/0`);
+    await expect(page).toHaveURL(`${fixtureOrigin}${basePath}/u/0/apps`);
     await expect(page.getByRole("link", { name: "Portal Application", exact: true })).toBeVisible();
     // Exercise the real Server Action and cookie updates, not a mock action.
     await page.goto(`${fixtureOrigin}${basePath}/login`);
-    await expect(page).toHaveURL(`${fixtureOrigin}${basePath}/account/apps`);
+    await expect(page).toHaveURL(`${fixtureOrigin}${basePath}/u/0/apps`);
     await expect(page.getByRole("link", { name: "Portal Application", exact: true })).toBeVisible();
     await context.clearCookies();
     await page.goto(`${fixtureOrigin}${basePath}/login`);
     await page.getByLabel("邮箱或用户名", { exact: true }).fill("fixture-user");
     await page.getByLabel("密码", { exact: true }).fill("fixture-password");
     await page.getByRole("button", { name: "登录", exact: true }).click();
-    await expect(page).toHaveURL(`${fixtureOrigin}${basePath}/account/apps`);
+    await expect(page).toHaveURL(`${fixtureOrigin}${basePath}/u/0/apps`);
     await expect(page.getByRole("link", { name: "Portal Application", exact: true })).toBeVisible();
     assert.deepEqual(failures, [], "Login escaped the configured deployment path");
     documents.length = 0;
     reads.length = 0;
-    await page.goto(`${fixtureOrigin}${basePath}/account/apps`);
+    await page.goto(`${fixtureOrigin}${basePath}/u/0/apps`);
     await expect(page.getByRole("link", { name: "Portal Application", exact: true })).toBeVisible();
     const shell = await page.locator(".portal").elementHandle();
     await page.getByRole("link", { name: "Portal Application", exact: true }).click();
@@ -218,7 +218,7 @@ async function checkPortalBrowser(origin, basePath, jwt) {
     assert.equal(reads.length, 2, "Portal revisits did not reuse their private data cache");
     assert.deepEqual(failures, [], "Production client failed during navigation");
     // Reloading a deep link still renders the server-validated page correctly.
-    await page.goto(`${fixtureOrigin}${basePath}/account/apps/fixture-project%3Afixture-app`);
+    await page.goto(`${fixtureOrigin}${basePath}/u/0/apps/fixture-project%3Afixture-app`);
     await expect(page.getByRole("heading", { name: "Portal Application", exact: true })).toBeVisible();
     console.log(`PASS browser BASE_PATH=${basePath || "/"}: password login, session reuse, landing redirect, one document, stable portal shell, history, private cache and deep links`);
   } finally { await context.close(); }
@@ -273,8 +273,8 @@ async function checkDeployment(basePath, apiPort) {
       .setProtectedHeader({ alg: "dir", enc: "A256GCM" }).setIssuer("https://auth.example.test")
       .setAudience("wyid:authenticated-session").setIssuedAt().setExpirationTime("5m")
       .encrypt(createHash("sha256").update(fixtureSecret).digest());
-    const accountHeaders = { Cookie: `__Host-wyid-session=${jwt}` };
-    const accountUrl = `${origin}${basePath}/account`;
+    const accountHeaders = { Cookie: `__Host-wyid-s-0=${jwt}` };
+    const accountUrl = `${origin}${basePath}/u/0`;
     const entryResponse = await fetchLocal(accountUrl, { headers: accountHeaders });
     assert.ok(entryResponse.status === 200 || entryResponse.status === 307, `Account entry failed: ${entryResponse.status}`);
     const entryHtml = await entryResponse.text();
@@ -282,9 +282,9 @@ async function checkDeployment(basePath, apiPort) {
     assert.ok(entryTargets.length, "Authenticated account entry must redirect");
     for (const target of entryTargets) {
       const url = checkUrl(target, accountUrl, basePath, "Authenticated account entry redirect");
-      assert.equal(url?.pathname, `${basePath}/account/apps`, "Account entry must preserve the runtime path");
+      assert.equal(url?.pathname, `${basePath}/u/0/apps`, "Account entry must preserve the runtime path");
     }
-    for (const route of ["/account/apps", "/account/apps/new", "/account/apps/fixture-project:fixture-app", "/account/settings/profile", "/account/settings/security", "/account/settings/devices", "/account/help"]) {
+    for (const route of ["/u/0/apps", "/u/0/apps/new", "/u/0/apps/fixture-project:fixture-app", "/u/0/settings/profile", "/u/0/settings/security", "/u/0/settings/devices", "/u/0/help"]) {
       const url = `${origin}${basePath}${route}`;
       const response = await fetchLocal(url, { headers: accountHeaders });
       assert.equal(response.status, 200, `${route}: authenticated portal failed\n${log}`);
@@ -297,13 +297,13 @@ async function checkDeployment(basePath, apiPort) {
       }
     }
     for (const [route, field] of [["/me", "account"], ["/me/methods", "methods"], ["/me/idps", "links"], ["/me/sessions", "devices"], ["/apps", "applications"], ["/apps/fixture-project:fixture-app", "application"]]) {
-      const response = await fetchLocal(`${origin}${basePath}/api/account${route}`, { headers: accountHeaders });
+      const response = await fetchLocal(`${origin}${basePath}/api/u/0${route}`, { headers: accountHeaders });
       assert.equal(response.status, 200, `${route}: authenticated API failed\n${log}`);
       const data = await response.json();
       assert.ok(Object.hasOwn(data, field), `${route}: missing ${field}`);
       assert.ok(!JSON.stringify(data).includes("fixture-user-session-token"), `${route}: leaked a native credential`);
     }
-    const update = await fetchLocal(`${origin}${basePath}/api/account/me`, { method: "PATCH", headers: { ...accountHeaders, Origin: "https://auth.example.test", "Content-Type": "application/json" }, body: JSON.stringify({ displayName: "Portal Fixture", preferredLanguage: "en" }) });
+    const update = await fetchLocal(`${origin}${basePath}/api/u/0/me`, { method: "PATCH", headers: { ...accountHeaders, Origin: "https://auth.example.test", "Content-Type": "application/json" }, body: JSON.stringify({ displayName: "Portal Fixture", preferredLanguage: "en" }) });
     assert.equal(update.status, 200, `Profile self-service mutation failed\n${log}`);
     await update.arrayBuffer();
     assert.ok(userRpcHeaders.some(h => h[":path"].endsWith("/ListApps") && h.authorization === "Bearer fixture-user-session-token"), "Application reads must use the user's native session token");

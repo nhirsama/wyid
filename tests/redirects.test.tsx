@@ -10,7 +10,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/server/account/identity", () => ({ accountIdentity: mocks.identity, accountConfig: vi.fn(), accountProfile: vi.fn() }));
 import { redirectToApp } from "@/server/redirect";
 import Home from "@/app/page";
-import AccountPortalPage from "@/app/(portal)/account/[...path]/page";
+import AccountPortalPage from "@/app/(portal)/u/[slot]/[...path]/page";
 import { AccountError } from "@/server/account/errors";
 
 beforeEach(() => {
@@ -24,12 +24,12 @@ describe("runtime-aware server redirects", () => {
     vi.stubEnv("BASE_PATH", basePath);
     const normalized = basePath === "/" ? "" : basePath.replace(/\/+$/, "");
     const prefix = normalized ? `https://login.example.com${normalized}` : "";
-    for (const path of ["/login", "/account", "/account/apps", "/verify?authRequest=V2_test#form"]) {
+    for (const path of ["/login", "/u/0", "/u/0/apps", "/verify?authRequest=V2_test#form"]) {
       expect(() => redirectToApp(path)).toThrow(`NEXT_REDIRECT:${prefix}${path}`);
     }
     await expect(Home({ searchParams: Promise.resolve({ authRequest: "V2_a&b" }) })).rejects.toThrow(`NEXT_REDIRECT:${prefix}/login?authRequest=V2_a%26b`);
-    const params = Promise.resolve({ path: ["settings", "profile"] });
-    for (const [code, status, target] of [["authentication_required", 401, "/login"], ["authentication_incomplete", 403, "/account"]] as const) {
+    const params = Promise.resolve({ slot: "0", path: ["settings", "profile"] });
+    for (const [code, status, target] of [["authentication_required", 401, "/login"], ["authentication_incomplete", 403, "/u/0"]] as const) {
       mocks.identity.mockRejectedValueOnce(new AccountError(status, code, "重新验证"));
       await expect(AccountPortalPage({ params })).rejects.toThrow(`NEXT_REDIRECT:${prefix}${target}`);
     }
@@ -38,8 +38,8 @@ describe("runtime-aware server redirects", () => {
   it("changes prefixes at runtime without a module reset or rebuild", () => {
     for (const basePath of ["/first", "/second/login", "/"]) {
       vi.stubEnv("BASE_PATH", basePath);
-      const expected = basePath === "/" ? "/account/apps" : `https://login.example.com${basePath}/account/apps`;
-      expect(() => redirectToApp("/account/apps")).toThrow(`NEXT_REDIRECT:${expected}`);
+      const expected = basePath === "/" ? "/u/0/apps" : `https://login.example.com${basePath}/u/0/apps`;
+      expect(() => redirectToApp("/u/0/apps")).toThrow(`NEXT_REDIRECT:${expected}`);
     }
   });
 
@@ -50,7 +50,7 @@ describe("runtime-aware server redirects", () => {
   });
 
   it("keeps app-owned page and action redirects behind the shared path resolver", () => {
-    for (const file of ["src/app/page.tsx", "src/app/(auth)/account/page.tsx", "src/app/(auth)/consent/page.tsx", "src/app/(portal)/account/[...path]/page.tsx", "src/server/actions.ts"]) {
+    for (const file of ["src/app/page.tsx", "src/app/(auth)/u/[slot]/page.tsx", "src/app/(auth)/consent/page.tsx", "src/app/(portal)/u/[slot]/[...path]/page.tsx", "src/server/actions.ts"]) {
       const content = readFileSync(file, "utf8");
       const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
       expect(content, file).toContain("redirectToApp");

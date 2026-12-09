@@ -19,7 +19,7 @@ vi.mock("@/server/zitadel/sdk", () => ({ getClients: mocks.clients, getUserClien
 vi.mock("@/server/zitadel/service", () => ({ zitadel: { updateSession: mocks.update, verifyFactor: mocks.factor, verifyWebAuthn: mocks.webauthn, challenge: mocks.challenge } }));
 import { assertBoundGrant, checkFactor, confirmTotp, discoverableOptions, finishKey, hasFreshFactor, removeFactor, sendCheck, startKey } from "@/server/account/factors";
 
-const grantFixture = (type: AccountGrant["type"] = "passkey", phase: AccountGrant["phase"] = "check"): AccountGrant => ({ userId: "user", sessionId: "session", type, phase, id: "registration-id", createdAt: Date.now() - 1000, expiresAt: Date.now() + 600_000 });
+const grantFixture = (type: AccountGrant["type"] = "passkey", phase: AccountGrant["phase"] = "check", slot = 0): AccountGrant => ({ slot, userId: "user", sessionId: "session", type, phase, id: "registration-id", createdAt: Date.now() - 1000, expiresAt: Date.now() + 600_000 });
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.identity.mockResolvedValue(identityFixture());
@@ -44,7 +44,7 @@ describe("discoverable passkey registration", () => {
     const result = await startKey(identityFixture(), "passkey");
     expect(mocks.user.registerPasskey).toHaveBeenCalledWith({ userId: "user", domain: "login.example.com", code: { id: "code-id", code: "one-time-code" } });
     expect(result.publicKey).toMatchObject({ authenticatorSelection: { residentKey: "required", userVerification: "required" } });
-    expect(mocks.writeGrant).toHaveBeenCalledWith(expect.objectContaining({ userId: "user", sessionId: "session", type: "passkey", phase: "register", id: "registration-id" }));
+    expect(mocks.writeGrant).toHaveBeenCalledWith(expect.objectContaining({ slot: 0, userId: "user", sessionId: "session", type: "passkey", phase: "register", id: "registration-id" }));
     expect(mocks.writeSession).not.toHaveBeenCalled();
   });
   it("keeps U2F registration separate from the passwordless store", async () => {
@@ -70,7 +70,7 @@ describe("discoverable passkey registration", () => {
 
 describe("limited enrollment continuations", () => {
   it.each([
-    { userId: "other" }, { sessionId: "other" }, { expiresAt: 1 }, { createdAt: Date.now() + 600_000 },
+    { slot: 1 }, { userId: "other" }, { sessionId: "other" }, { expiresAt: 1 }, { createdAt: Date.now() + 600_000 },
     { type: "totp" as const }, { phase: "register" as const },
   ])("rejects grant substitution: %j", value => {
     expect(() => assertBoundGrant({ ...grantFixture(), ...value }, identityFixture(), "passkey", "check")).toThrow();
@@ -85,12 +85,12 @@ describe("limited enrollment continuations", () => {
     const result = await sendCheck();
     expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session" }), undefined, { webAuthN: { domain: "login.example.com", userVerificationRequirement: type === "passkey" ? UserVerificationRequirement.REQUIRED : UserVerificationRequirement.DISCOURAGED } });
     expect(result).toMatchObject({ method: type === "passkey" ? "passkey" : "u2f" });
-    expect(mocks.writeSession).toHaveBeenCalledWith(expect.objectContaining({ sessionToken: "rotated-token" }));
+    expect(mocks.writeSession).toHaveBeenCalledWith(expect.objectContaining({ sessionToken: "rotated-token" }), 0);
   });
   it("persists a verified token before a failing profile/policy read", async () => {
     mocks.inspect.mockRejectedValue(new Error("policy unavailable"));
     await expect(checkFactor({ credential: { id: "assertion" } })).rejects.toThrow("policy unavailable");
-    expect(mocks.writeSession).toHaveBeenCalledWith(expect.objectContaining({ sessionToken: "rotated-token" }));
+    expect(mocks.writeSession).toHaveBeenCalledWith(expect.objectContaining({ sessionToken: "rotated-token" }), 0);
     expect(mocks.clearGrant).not.toHaveBeenCalled();
     expect(mocks.writeSession.mock.invocationCallOrder[0]).toBeLessThan(mocks.inspect.mock.invocationCallOrder[0]);
   });

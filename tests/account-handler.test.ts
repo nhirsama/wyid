@@ -19,10 +19,10 @@ vi.mock("@/server/zitadel/sdk", () => ({
 import { AccountError } from "@/server/account/errors";
 import { handleAccountRequest, readAccountBody } from "@/server/account/handler";
 const origin = "https://login.example.com";
-function request(path: string, method = "GET", body?: unknown, headers?: Record<string, string>) {
-  return new Request(`${origin}/api/account${path}`, { method, ...(method === "GET" ? {} : { body: JSON.stringify(body ?? {}) }), headers: { Origin: origin, "Content-Type": "application/json", ...headers } });
+function request(path: string, method = "GET", body?: unknown, headers?: Record<string, string>, slot = 0) {
+  return new Request(`${origin}/api/u/${slot}${path}`, { method, ...(method === "GET" ? {} : { body: JSON.stringify(body ?? {}) }), headers: { Origin: origin, "Content-Type": "application/json", ...headers } });
 }
-const handle = (path: string, method = "GET", body?: unknown, headers?: Record<string, string>) => handleAccountRequest(request(path, method, body, headers), path.slice(1).split("/"));
+const handle = (path: string, method = "GET", body?: unknown, headers?: Record<string, string>, slot = 0) => handleAccountRequest(request(path, method, body, headers, slot), path.slice(1).split("/"), slot);
 beforeEach(() => { vi.resetAllMocks(); mocks.identity.mockResolvedValue(identityFixture()); });
 afterEach(() => vi.restoreAllMocks());
 describe("account HTTP boundary", () => {
@@ -48,9 +48,14 @@ describe("account HTTP boundary", () => {
   });
   it("delegates only the narrow check endpoint to the session-bound continuation", async () => {
     mocks.check.mockResolvedValue({ verified: true });
-    const response = await handle("/me/methods/check", "POST", { code: "123456" });
+    const response = await handle("/me/methods/check", "POST", { code: "123456" }, { "X-Account-User": "user" }, 2);
     expect(response.status).toBe(200); expect(mocks.identity).not.toHaveBeenCalled();
-    expect(mocks.check).toHaveBeenCalledWith({ code: "123456" });
+    expect(mocks.check).toHaveBeenCalledWith({ code: "123456" }, 2, "user");
+  });
+  it("rejects out-of-range account slots and forwards X-Account-User checks", async () => {
+    expect((await handle("/me", "GET", undefined, undefined, 5)).status).toBe(404);
+    expect((await handle("/me", "GET", undefined, { "X-Account-User": "expected-user" }, 1)).status).toBe(200);
+    expect(mocks.identity).toHaveBeenCalledWith(1, false, "expected-user");
   });
   it("rejects malformed and excessive data before mutating ZITADEL", async () => {
     expect((await handle("/me", "PATCH", { displayName: "", preferredLanguage: "zh-CN" })).status).toBe(400);
@@ -62,7 +67,7 @@ describe("account HTTP boundary", () => {
     const renamed = await handle("/me/username", "POST", { username: "  new-name-1  " });
     expect(renamed.status).toBe(200);
     expect(mocks.username).toHaveBeenCalledWith(expect.anything(), { username: "new-name-1" });
-    await expect(readAccountBody(new Request(`${origin}/api/account/me`, { method: "PATCH", body: '{"invalid"' }))).rejects.toMatchObject({ code: "invalid_json" });
+    await expect(readAccountBody(new Request(`${origin}/api/u/0/me`, { method: "PATCH", body: '{"invalid"' }))).rejects.toMatchObject({ code: "invalid_json" });
   });
   it.each([
     { method: "POST", stub: "listUserMemberships", name: "ListUserMemberships", actor: "service-account", code: Code.NotFound, status: 404 },
@@ -91,12 +96,15 @@ describe("account HTTP boundary", () => {
   });
   it("applies the streaming bound even without Content-Length", async () => {
     const body = JSON.stringify({ payload: "x".repeat(128 * 1024) });
-    await expect(readAccountBody(new Request(`${origin}/api/account/me`, { method: "PATCH", body }))).rejects.toMatchObject({ code: "request_too_large" });
+    await expect(readAccountBody(new Request(`${origin}/api/u/0/me`, { method: "PATCH", body }))).rejects.toMatchObject({ code: "request_too_large" });
   });
-  it("clears credentials on logout even if upstream session deletion fails", async () => {
-    mocks.readSession.mockResolvedValue(identityFixture().ref); mocks.deleteSession.mockRejectedValue(new Error("expired"));
-    expect((await handle("/logout", "POST")).status).toBe(200);
-    expect(mocks.clearSession).toHaveBeenCalled(); expect(mocks.clearGrant).toHaveBeenCalled(); expect(mocks.clearIdpGrant).toHaveBeenCalled(); expect(mocks.clearPending).toHaveBeenCalled();
+  it("clears slot credentials on logout even if upstream session deletion fails", async () => {
+    mocks.readSession.mockResolvedValue(identityFixture(2).ref); mocks.deleteSession.mockRejectedValue(new Error("expired"));
+    expect((await handle("/logout", "POST", {}, { "X-Account-User": "other-user" }, 2)).status).toBe(409);
+    expect(mocks.clearSession).not.toHaveBeenCalled();
+    expect((await handle("/logout", "POST", {}, { "X-Account-User": "user" }, 2)).status).toBe(200);
+    expect(mocks.readSession).toHaveBeenCalledWith(2);
+    expect(mocks.clearSession).toHaveBeenCalledWith(2); expect(mocks.clearGrant).toHaveBeenCalled(); expect(mocks.clearIdpGrant).toHaveBeenCalled(); expect(mocks.clearPending).toHaveBeenCalled();
   });
   it("routes identity provider list, start, and unlink requests behind authenticated checks", async () => {
     mocks.idps.mockResolvedValueOnce({ providers: [], links: [], canUnlink: true });

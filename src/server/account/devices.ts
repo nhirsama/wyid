@@ -101,6 +101,6 @@ export async function revokeDevice(identity: Identity, sessionId: string) {
   assert(session?.id === sessionId && session.factors?.user?.id === identity.ref.userId, 404, "session_not_found", "没有此登录设备。");
   await getClients().session.deleteSession({ sessionId });
   const signedOut = sessionId === identity.ref.sessionId;
-  if (signedOut) await Promise.all([clearAuthenticatedSession(), clearPendingSession(), clearAccountGrant()]);
+  if (signedOut) await Promise.all([clearAuthenticatedSession(identity.slot), clearPendingSession(), clearAccountGrant()]);
   return { signedOut };
 }

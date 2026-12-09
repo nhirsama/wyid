@@ -4,6 +4,7 @@ import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import type { JsonObject } from "@bufbuild/protobuf";
 import { UserVerificationRequirement } from "@zitadel/proto/zitadel/session/v2/challenge_pb.js";
+import { accountSlotPath, isAccountSlot } from "@/lib/account/routes";
 import { authLink, canRegisterWithPassword, factorSchema, forgotPasswordSchema, loginSchema, loginNameSchema, passwordHint, passwordMeetsPolicy, registerSchema, resetPasswordSchema, verifyEmailSchema, verifyTotpSchema, type ActionResult, type AuthContext, type ChallengeResult, type Factor, type PasskeyChallengeResult } from "@/lib/auth";
 import { AuthError, actionError } from "./errors";
 import { clearAuthenticatedSession, clearPendingSession, readAuthenticatedSession, readPendingSession, writeAuthenticatedSession, writePendingSession, type PendingSession } from "./session";
@@ -46,8 +47,9 @@ async function saveUpdated(pending: PendingSession, result: SessionRef, patch: P
   return updated;
 }
 async function deferAuthentication(pending: PendingSession, state: AuthenticationState): Promise<ActionResult> {
-  await clearAuthenticatedSession();
-  await writePendingSession({ ...pending, userId: state.userId, methods: state.methods, needsEnrollment: state.needsEnrollment });
+  const slot = pending.slot ?? 0;
+  await clearAuthenticatedSession(slot);
+  await writePendingSession({ ...pending, slot, userId: state.userId, methods: state.methods, needsEnrollment: state.needsEnrollment });
   return { ok: true, redirect: authLink("/verify", pending) };
 }
 async function sessionOptions(lifetimeMs?: number): Promise<CreateSessionOptions | undefined> {
@@ -61,22 +63,24 @@ async function deleteStaleSession(ref?: { sessionId?: string; sessionToken?: str
   try { await zitadel.deleteSession({ sessionId: ref.sessionId, sessionToken: ref.sessionToken }); }
   catch { /* A stale or already expired session must not block a new login. */ }
 }
-async function cleanupReplacedSessions(keepSessionId?: string) {
-  const [previousPending, previousAuth] = await Promise.all([readPendingSession(), readAuthenticatedSession()]);
+async function cleanupReplacedSessions(keepSessionId?: string, slot = 0) {
+  const [previousPending, previousAuth] = await Promise.all([readPendingSession(), readAuthenticatedSession(slot)]);
   await deleteStaleSession(previousPending, keepSessionId);
   if (previousAuth?.sessionId !== previousPending?.sessionId) await deleteStaleSession(previousAuth, keepSessionId);
 }
 async function rememberAuthentication(pending: PendingSession, state: AuthenticationState) {
+  const slot = pending.slot ?? 0;
   const expiresAt = authenticationExpiresAt(state);
   // A successful upstream callback may finish right at the deadline. Do not
   // turn an already consumed authorization into an error just to cache it.
-  if (expiresAt !== undefined && expiresAt <= Date.now()) await clearAuthenticatedSession();
-  else await writeAuthenticatedSession({ sessionId: pending.sessionId, sessionToken: pending.sessionToken, userId: state.userId, mfaStartedAt: pending.mfaStartedAt, expiresAt });
+  if (expiresAt !== undefined && expiresAt <= Date.now()) await clearAuthenticatedSession(slot);
+  else await writeAuthenticatedSession({ sessionId: pending.sessionId, sessionToken: pending.sessionToken, userId: state.userId, mfaStartedAt: pending.mfaStartedAt, expiresAt }, slot);
   const fingerprintId = state.session.userAgent?.fingerprintId || await readDeviceFingerprint();
   if (fingerprintId) {
     try { await zitadel.revokeDeviceSessions(state.userId, fingerprintId, pending.sessionId); }
     catch { /* Best-effort same-device deduplication. */ }
   }
+  return slot;
 }
 async function callback(pending: PendingSession, state: AuthenticationState, request: AuthRequest): Promise<ActionResult> {
   if (!pending.authRequestId) throw new AuthError("登录会话缺少授权请求。");
@@ -129,9 +133,9 @@ async function finish(pending: PendingSession, state: AuthenticationState): Prom
     await writePendingSession(pending);
   }
   if (!pending.authRequestId) {
-    await rememberAuthentication(pending, state);
+    const slot = await rememberAuthentication(pending, state);
     await clearPendingSession();
-    return { ok: true, redirect: "/account" };
+    return { ok: true, redirect: accountSlotPath(slot) };
   }
   const request = await zitadel.authRequest(pending.authRequestId);
   if (request.prompt.includes(Prompt.CONSENT) || !await zitadel.canSkipConsent(request.clientId)) {
@@ -220,9 +224,10 @@ async function beginLogin(input: PrimaryLoginInput, ctx: ReturnType<typeof conte
     await deleteStaleSession(created);
     throw new AuthError("无法使用通行密钥登录，请检查账号或确认已登记通行密钥。");
   }
-  await cleanupReplacedSessions(created.sessionId);
-  await clearAuthenticatedSession();
-  const pending = { sessionId: created.sessionId, sessionToken: created.sessionToken, authRequestId: auth?.id, mfaStartedAt };
+  const slot = 0;
+  await cleanupReplacedSessions(created.sessionId, slot);
+  await clearAuthenticatedSession(slot);
+  const pending = { slot, sessionId: created.sessionId, sessionToken: created.sessionToken, authRequestId: auth?.id, mfaStartedAt };
   if (input.passkey) {
     await writePendingSession({ ...pending, passkeyPending: true });
     return { ok: true, options: passkeyChallengeOptions as Record<string, unknown> };
@@ -412,15 +417,16 @@ export async function resumeLogin(rawContext: AuthContext): Promise<ActionResult
   try {
     const ctx = context(rawContext);
     const request = ctx.authRequestId ? await zitadel.authRequest(ctx.authRequestId) : undefined;
+    const slot = 0;
     async function loginRequired(): Promise<ActionResult> {
-      await clearAuthenticatedSession();
+      await clearAuthenticatedSession(slot);
       return { ok: true, redirect: request?.prompt.includes(Prompt.NONE)
         ? await zitadel.deny(request.id, ErrorReason.LOGIN_REQUIRED) : authLink("/login", ctx) };
     }
-    const session = await readAuthenticatedSession();
+    const session = await readAuthenticatedSession(slot);
     if (!session || requiresFreshLogin(request)) return await loginRequired();
     // Do not inherit the cookie's flow boundary when inspecting a new login.
-    const pending: PendingSession = { sessionId: session.sessionId, sessionToken: session.sessionToken, userId: session.userId, authRequestId: request?.id };
+    const pending: PendingSession = { slot, sessionId: session.sessionId, sessionToken: session.sessionToken, userId: session.userId, authRequestId: request?.id };
     let state: AuthenticationState;
     try { state = await inspectPending(pending); }
     catch (error) {
@@ -443,11 +449,12 @@ export async function resumeLogin(rawContext: AuthContext): Promise<ActionResult
     return await finish(pending, state);
   } catch (error) { return actionError(error); }
 }
-export async function resumeAccountAuthentication() {
-  const session = await readAuthenticatedSession();
+export async function resumeAccountAuthentication(rawSlot?: number | FormData) {
+  const slot = typeof rawSlot === "number" && isAccountSlot(rawSlot) ? rawSlot : 0;
+  const session = await readAuthenticatedSession(slot);
   if (!session) redirectToApp("/login");
-  await clearAuthenticatedSession();
-  const result = await finishOrFactor({ ...session, mfaStartedAt: Date.now() });
+  await clearAuthenticatedSession(slot);
+  const result = await finishOrFactor({ ...session, slot, mfaStartedAt: Date.now() });
   if (result.ok && result.redirect) redirectToApp(result.redirect);
   redirectToApp("/login");
 }
@@ -558,21 +565,23 @@ export async function chooseIdentityProvider(raw: unknown, rawContext: AuthConte
     if (next.case === "authUrl") result = { ok: true, redirect: next.value };
     else if (next.case === "formData") result = { ok: true, form: { action: new URL(next.value.url).toString(), fields: next.value.fields } };
     else throw new AuthError("身份提供方没有返回可用的登录地址。");
-    await cleanupReplacedSessions();
-    await clearAuthenticatedSession();
-    await writePendingSession({ authRequestId: ctx.authRequestId, sessionId: "", sessionToken: "", methods: [], userId: "", idpState: state, idpId: id, idpOrganizationId: organizationId || "" });
+    const slot = 0;
+    await cleanupReplacedSessions(undefined, slot);
+    await clearAuthenticatedSession(slot);
+    await writePendingSession({ slot, authRequestId: ctx.authRequestId, sessionId: "", sessionToken: "", methods: [], userId: "", idpState: state, idpId: id, idpOrganizationId: organizationId || "" });
     return result;
   } catch (error) { return actionError(error); }
 }
 
-export async function logout() {
-  const session = await readAuthenticatedSession();
+export async function logout(rawSlot?: number | FormData) {
+  const slot = typeof rawSlot === "number" && isAccountSlot(rawSlot) ? rawSlot : 0;
+  const session = await readAuthenticatedSession(slot);
   try {
     if (session) await zitadel.deleteSession(session);
   } catch {
     // Always remove the local credential even if ZITADEL has already expired the session.
   }
-  await clearAuthenticatedSession();
+  await clearAuthenticatedSession(slot);
   await clearPendingSession();
   redirectToApp("/login");
 }
@@ -595,8 +604,9 @@ export async function completeIdentityProvider(raw: unknown): Promise<ActionResu
     const checks = { user: { search: { case: "userId" as const, value: userId } }, idpIntent: { idpIntentId: input.idpIntentId, idpIntentToken: input.idpIntentToken } };
     const options = await sessionOptions(policy.externalLoginLifetimeMs);
     const session = options ? await zitadel.createSession(checks, undefined, options) : await zitadel.createSession(checks);
-    await deleteStaleSession(await readAuthenticatedSession(), session.sessionId);
-    return await finishOrFactor({ ...session, authRequestId: pending.authRequestId, mfaStartedAt });
+    const slot = pending.slot ?? 0;
+    await deleteStaleSession(await readAuthenticatedSession(slot), session.sessionId);
+    return await finishOrFactor({ ...session, slot, authRequestId: pending.authRequestId, mfaStartedAt });
   } catch (error) { return actionError(error); }
 }
 export async function linkIdentityProviderAccount(raw: unknown): Promise<ActionResult> {
@@ -645,12 +655,13 @@ export async function linkIdentityProviderAccount(raw: unknown): Promise<ActionR
       await deleteStaleSession(created);
       throw new AuthError("当前账号不属于本次登录要求的组织，无法关联。");
     }
-    await cleanupReplacedSessions(created.sessionId);
-    await clearAuthenticatedSession();
-    await writePendingSession({ ...linkedPending, userId: state.userId });
+    const slot = pending.slot ?? 0;
+    await cleanupReplacedSessions(created.sessionId, slot);
+    await clearAuthenticatedSession(slot);
+    await writePendingSession({ ...linkedPending, slot, userId: state.userId });
     // Link executes inside finish() ONLY once state.step === "complete"
     // (after any required MFA, email verification, or password change).
-    return await finish({ ...linkedPending, userId: state.userId }, state);
+    return await finish({ ...linkedPending, slot, userId: state.userId }, state);
   } catch (error) { return actionError(error); }
 }
 export async function confirmIdentityProviderRegistration(raw: unknown): Promise<ActionResult> {
@@ -670,7 +681,8 @@ export async function confirmIdentityProviderRegistration(raw: unknown): Promise
     const checks = { user: { search: { case: "userId" as const, value: userId } }, idpIntent: { idpIntentId: pending.idpIntentId, idpIntentToken: pending.idpIntentToken } };
     const options = await sessionOptions(policy.externalLoginLifetimeMs);
     const session = options ? await zitadel.createSession(checks, undefined, options) : await zitadel.createSession(checks);
-    await deleteStaleSession(await readAuthenticatedSession(), session.sessionId);
-    return await finishOrFactor({ ...session, authRequestId: pending.authRequestId, mfaStartedAt });
+    const slot = pending.slot ?? 0;
+    await deleteStaleSession(await readAuthenticatedSession(slot), session.sessionId);
+    return await finishOrFactor({ ...session, slot, authRequestId: pending.authRequestId, mfaStartedAt });
   } catch (error) { return actionError(error); }
 }

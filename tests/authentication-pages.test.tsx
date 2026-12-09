@@ -11,7 +11,10 @@ vi.mock("@/server/actions", () => ({ logout: vi.fn(), resumeAccountAuthenticatio
 vi.mock("@/server/brand", () => ({ getBrand: () => ({ nickname: "Test ID" }) }));
 vi.mock("@/server/config", () => ({ getAppUrl: () => "https://login.example.com", getConfig: () => ({ sessionSecret: "a-test-secret-that-is-at-least-32-characters" }) }));
 vi.mock("@/server/zitadel/service", () => ({ zitadel: { authRequest: mocks.request, applicationName: async () => "Test App" } }));
-vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error(`NEXT_REDIRECT:${url}`); } }));
+vi.mock("next/navigation", () => ({
+  redirect: (url: string) => { throw new Error(`NEXT_REDIRECT:${url}`); },
+  notFound: () => { throw new Error("NEXT_NOT_FOUND"); },
+}));
 vi.mock("@/components/auth/mfa-forms", () => ({
   MfaEnrollmentForm: ({ methods }: { methods: string[] }) => <div>enroll:{methods.join(",")}</div>,
   MfaVerificationForm: ({ methods }: { methods: string[] }) => <div>verify:{methods.join(",")}</div>,
@@ -22,7 +25,7 @@ vi.mock("@/components/auth/mfa-forms", () => ({
 vi.mock("@/components/auth/consent-form", () => ({ ConsentForm: () => <div>consent-form</div> }));
 import VerifyPage from "@/app/(auth)/verify/page";
 import ConsentPage from "@/app/(auth)/consent/page";
-import AccountPage from "@/app/(auth)/account/page";
+import AccountPage from "@/app/(auth)/u/[slot]/page";
 
 const pending = { authRequestId: "V2_test", sessionId: "session-id", sessionToken: "session-token", userId: "user-id", methods: [] };
 const searchParams = Promise.resolve({ authRequest: "V2_test" });
@@ -98,10 +101,12 @@ describe("consent page rechecks authentication", () => {
   });
 });
 
+const slotParams = (slot = "0") => ({ params: Promise.resolve({ slot }) });
+
 describe("account portal does not treat an old authenticated cookie as proof", () => {
   it.each(["mfa", "verify-email", "password-change"])("hides the success screen for %s", async step => {
     mocks.inspect.mockResolvedValue(state(step));
-    const html = renderToStaticMarkup(await AccountPage());
+    const html = renderToStaticMarkup(await AccountPage(slotParams()));
     expect(html).toContain("继续身份验证");
     expect(html).not.toContain("已通过");
     expect(html).not.toContain("当前账号");
@@ -109,22 +114,28 @@ describe("account portal does not treat an old authenticated cookie as proof", (
   });
   it("opens the complete portal only after all native checks pass", async () => {
     mocks.inspect.mockResolvedValue(state("complete"));
-    await expect(AccountPage()).rejects.toThrow("NEXT_REDIRECT:/account/apps");
+    await expect(AccountPage(slotParams())).rejects.toThrow("NEXT_REDIRECT:/u/0/apps");
+    await expect(AccountPage(slotParams("2"))).rejects.toThrow("NEXT_REDIRECT:/u/2/apps");
+  });
+  it("rejects out-of-range or non-canonical account slots", async () => {
+    for (const invalid of ["5", "-1", "00", "abc"]) {
+      await expect(AccountPage(slotParams(invalid))).rejects.toThrow("NEXT_NOT_FOUND");
+    }
   });
   it("returns to the existing login instead of adding a failure page when inspection fails", async () => {
     mocks.inspect.mockRejectedValueOnce(new Error("unavailable"));
-    await expect(AccountPage()).rejects.toThrow("NEXT_REDIRECT:/login");
+    await expect(AccountPage(slotParams())).rejects.toThrow("NEXT_REDIRECT:/login");
     expect(mocks.write).not.toHaveBeenCalled();
   });
   it.each(["/123", "/123/", "/account/login-ui", "/custom-login"])('keeps every account entry redirect under runtime BASE_PATH="%s"', async basePath => {
     vi.stubEnv("BASE_PATH", basePath);
     const prefix = `https://login.example.com${basePath.replace(/\/+$/, "")}`;
     mocks.inspect.mockResolvedValue(state("complete"));
-    await expect(AccountPage()).rejects.toThrow(`NEXT_REDIRECT:${prefix}/account/apps`);
+    await expect(AccountPage(slotParams())).rejects.toThrow(`NEXT_REDIRECT:${prefix}/u/0/apps`);
     mocks.inspect.mockRejectedValueOnce(new Error("unavailable"));
-    await expect(AccountPage()).rejects.toThrow(`NEXT_REDIRECT:${prefix}/login`);
+    await expect(AccountPage(slotParams())).rejects.toThrow(`NEXT_REDIRECT:${prefix}/login`);
     mocks.authenticated.mockResolvedValueOnce(null);
-    await expect(AccountPage()).rejects.toThrow(`NEXT_REDIRECT:${prefix}/login`);
+    await expect(AccountPage(slotParams())).rejects.toThrow(`NEXT_REDIRECT:${prefix}/login`);
     mocks.inspect.mockResolvedValue(state("mfa"));
     await expect(ConsentPage({ searchParams })).rejects.toThrow(`NEXT_REDIRECT:${prefix}/verify?authRequest=V2_test`);
   });

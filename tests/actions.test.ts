@@ -193,11 +193,11 @@ describe("reuse of live ZITADEL login sessions", () => {
     expect(mocks.methods).toHaveBeenCalledWith("user-id");
     expect(mocks.createSession).not.toHaveBeenCalled();
     expect(mocks.callback).toHaveBeenCalledWith("V2_test", { sessionId: remembered.sessionId, sessionToken: remembered.sessionToken });
-    expect(mocks.writeAuthenticatedSession).toHaveBeenCalledWith(expect.objectContaining({ sessionToken: remembered.sessionToken, userId: "user-id" }));
+    expect(mocks.writeAuthenticatedSession).toHaveBeenCalledWith(expect.objectContaining({ sessionToken: remembered.sessionToken, userId: "user-id" }), 0);
   });
 
   it("also reuses a completed login to open the account portal", async () => {
-    expect(await resumeLogin({})).toEqual({ ok: true, redirect: "/account" });
+    expect(await resumeLogin({})).toEqual({ ok: true, redirect: "/u/0" });
     expect(mocks.callback).not.toHaveBeenCalled();
     expect(mocks.createSession).not.toHaveBeenCalled();
   });
@@ -295,7 +295,7 @@ describe("reuse of live ZITADEL login sessions", () => {
     expectNoAuthentication();
     mocks.session.mockImplementation(async ({ sessionToken }: { sessionToken: string }) => nativeSession({ totp: { verifiedAt: sessionToken === "new-token" ? verifiedAt() : verifiedAt(-10) } }));
     expect(await verifyFactor({ method: "totp", code: "123456" }, context)).toEqual({ ok: true, redirect: "https://app.example.com/callback?code=opaque" });
-    expect(mocks.writeAuthenticatedSession).toHaveBeenCalledWith(expect.objectContaining({ sessionToken: "new-token" }));
+    expect(mocks.writeAuthenticatedSession).toHaveBeenCalledWith(expect.objectContaining({ sessionToken: "new-token" }), 0);
   });
 
   it("completes prompt=none silently only for an authenticated session and an exempt project", async () => {
@@ -329,10 +329,10 @@ describe("reuse of live ZITADEL login sessions", () => {
     const session = { ...nativeSession(), expirationDate: verifiedAt(45_000) };
     mocks.session.mockResolvedValue(session);
     await resumeLogin({});
-    expect(mocks.writeAuthenticatedSession).toHaveBeenLastCalledWith(expect.objectContaining({ expiresAt: start + 45_000 }));
+    expect(mocks.writeAuthenticatedSession).toHaveBeenLastCalledWith(expect.objectContaining({ expiresAt: start + 45_000 }), 0);
     vi.advanceTimersByTime(10_000);
     await resumeLogin({});
-    expect(mocks.writeAuthenticatedSession).toHaveBeenLastCalledWith(expect.objectContaining({ expiresAt: start + 45_000 }));
+    expect(mocks.writeAuthenticatedSession).toHaveBeenLastCalledWith(expect.objectContaining({ expiresAt: start + 45_000 }), 0);
   });
 
   it("does not fail an already consumed callback if the cache deadline passes while calling ZITADEL", async () => {
@@ -363,8 +363,8 @@ describe("reuse of live ZITADEL login sessions", () => {
     const result = entry === "callback"
       ? await completeIdentityProvider({ state, idpIntentId: "intent-id", idpIntentToken: "intent-token" })
       : await confirmIdentityProviderRegistration({ state });
-    expect(result).toEqual({ ok: true, redirect: "/account" });
-    expect(mocks.writeAuthenticatedSession).toHaveBeenLastCalledWith(expect.objectContaining({ sessionToken: "idp-token", mfaStartedAt: boundary }));
+    expect(result).toEqual({ ok: true, redirect: "/u/0" });
+    expect(mocks.writeAuthenticatedSession).toHaveBeenLastCalledWith(expect.objectContaining({ sessionToken: "idp-token", mfaStartedAt: boundary }), 0);
   });
 
   it("revokes the upstream remembered session and clears both local cookies on logout", async () => {
@@ -378,13 +378,13 @@ describe("reuse of live ZITADEL login sessions", () => {
 describe("ZITADEL server actions", () => {
   it("allows direct account login without an OIDC authorization request", async () => {
     const result = await login(credentials, {});
-    expect(result).toEqual({ ok: true, redirect: "/account" });
+    expect(result).toEqual({ ok: true, redirect: "/u/0" });
     expect(mocks.createSession).toHaveBeenCalled();
     expect(mocks.callback).not.toHaveBeenCalled();
-    expect(mocks.writeAuthenticatedSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-id", sessionToken: "session-token", userId: "user-id", mfaStartedAt: expect.any(Number) }));
+    expect(mocks.writeAuthenticatedSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-id", sessionToken: "session-token", userId: "user-id", mfaStartedAt: expect.any(Number) }), 0);
   });
   it("accepts the empty login hint supplied by upstream protobuf defaults", async () => {
-    expect(await login(credentials, { loginHint: "" })).toEqual({ ok: true, redirect: "/account" });
+    expect(await login(credentials, { loginHint: "" })).toEqual({ ok: true, redirect: "/u/0" });
   });
   it("returns login_required for a silent OIDC request instead of prompting", async () => {
     mocks.authRequest.mockResolvedValue({ id: "V2_test", scope: [], prompt: [1] });
@@ -900,8 +900,8 @@ describe("unified authentication gate", () => {
   it.each(entryPoints)("accepts native timestamped MFA at the %s entry point", async entry => {
     mocks.methods.mockResolvedValue(["totp"]);
     mocks.session.mockResolvedValue(nativeSession({ totp: { verifiedAt: verifiedAt() } }));
-    expect(await enterGate(entry)).toEqual({ ok: true, redirect: entry === "direct" ? "/account" : "https://app.example.com/callback?code=opaque" });
-    if (entry === "direct") expect(mocks.writeAuthenticatedSession).toHaveBeenCalledWith(expect.objectContaining({ userId: "user-id" }));
+    expect(await enterGate(entry)).toEqual({ ok: true, redirect: entry === "direct" ? "/u/0" : "https://app.example.com/callback?code=opaque" });
+    if (entry === "direct") expect(mocks.writeAuthenticatedSession).toHaveBeenCalledWith(expect.objectContaining({ userId: "user-id" }), 0);
     else expect(mocks.callback).toHaveBeenCalledTimes(1);
   });
 
@@ -1290,7 +1290,7 @@ describe("upstream force-MFA/local-only combinations", () => {
           mocks.policy.mockResolvedValue({ ...policy, forceMfa, forceMfaLocalOnly });
           if (!local) mocks.session.mockResolvedValue(nativeSession({ password: undefined, intent: { verifiedAt: verifiedAt() } }));
           const required = local ? forceMfa || forceMfaLocalOnly : forceMfa && !forceMfaLocalOnly;
-          expect(await login(credentials, {})).toEqual({ ok: true, redirect: required ? "/verify" : "/account" });
+          expect(await login(credentials, {})).toEqual({ ok: true, redirect: required ? "/verify" : "/u/0" });
           if (required) expectNoAuthentication();
           else expect(mocks.writeAuthenticatedSession).toHaveBeenCalled();
         });
@@ -1379,8 +1379,8 @@ describe("zero-lifetime native MFA proof belongs to one login or step-up flow", 
     mocks.verifyWebAuthn.mockResolvedValue({ sessionId: "new-passkey-session", sessionToken: "verified-passkey-token" });
     mocks.session.mockResolvedValue(nativeSession({ password: undefined, webAuthN: { userVerified: true, verifiedAt: verifiedAt() } }));
     vi.advanceTimersByTime(60_000);
-    expect(await finishPasskey(assertion, {})).toEqual({ ok: true, redirect: "/account" });
-    expect(mocks.writeAuthenticatedSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "new-passkey-session", sessionToken: "verified-passkey-token", mfaStartedAt: boundary }));
+    expect(await finishPasskey(assertion, {})).toEqual({ ok: true, redirect: "/u/0" });
+    expect(mocks.writeAuthenticatedSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "new-passkey-session", sessionToken: "verified-passkey-token", mfaStartedAt: boundary }), 0);
   });
 
   it.each([false, true])("rechecks the same zero-lifetime flow at consent; proof is from this flow=%s", async currentFlow => {
@@ -1400,7 +1400,7 @@ describe("zero-lifetime native MFA proof belongs to one login or step-up flow", 
     zeroLifetime("totp");
     const completed = nativeProof("totp", 0);
     mocks.session.mockImplementation(async ({ sessionToken }: { sessionToken: string }) => sessionToken === "new-token" ? completed : nativeSession());
-    expect(await verifyFactor({ method: "totp", code: "123456" }, {})).toEqual({ ok: true, redirect: "/account" });
+    expect(await verifyFactor({ method: "totp", code: "123456" }, {})).toEqual({ ok: true, redirect: "/u/0" });
     const authenticated = mocks.writeAuthenticatedSession.mock.calls[0][0];
     expect(authenticated).toMatchObject({ sessionToken: "new-token", userId: "user-id", mfaStartedAt: boundary });
 
@@ -1441,7 +1441,7 @@ describe("session lifetime, userAgent metadata, and deduplication", () => {
     mocks.createSession.mockResolvedValue({ sessionId: "new-session", sessionToken: "new-token" });
     mocks.session.mockResolvedValue(create(SessionSchema, { id: "new-session", userAgent, factors: { user: { id: "user-id" }, password: { verifiedAt: verifiedAt() } } }));
 
-    expect(await login(credentials, {})).toEqual({ ok: true, redirect: "/account" });
+    expect(await login(credentials, {})).toEqual({ ok: true, redirect: "/u/0" });
     expect(mocks.createSession).toHaveBeenCalledWith(
       { user: { search: { case: "loginName", value: credentials.loginName } }, password: { password: credentials.password } },
       undefined,
@@ -1462,7 +1462,7 @@ describe("session lifetime, userAgent metadata, and deduplication", () => {
     mocks.retrieveIdp.mockResolvedValue({ userId: "user-id", idpInformation });
     mocks.session.mockResolvedValue(create(SessionSchema, { id: "session-id", userAgent, factors: { user: { id: "user-id" }, intent: { verifiedAt: verifiedAt() } } }));
 
-    expect(await completeIdentityProvider({ state, idpIntentId: "intent-id", idpIntentToken: "intent-token" })).toEqual({ ok: true, redirect: "/account" });
+    expect(await completeIdentityProvider({ state, idpIntentId: "intent-id", idpIntentToken: "intent-token" })).toEqual({ ok: true, redirect: "/u/0" });
     expect(mocks.createSession).toHaveBeenCalledWith(
       { user: { search: { case: "userId", value: "user-id" } }, idpIntent: { idpIntentId: "intent-id", idpIntentToken: "intent-token" } },
       undefined,

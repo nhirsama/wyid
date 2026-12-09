@@ -10,7 +10,7 @@ const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00
 function uploadRequest(bytes: Uint8Array, type: string, name = "avatar.bin") {
   const form = new FormData();
   form.append("file", new File([new Uint8Array(bytes)], name, { type }));
-  return new Request("https://login.example.com/api/account/me/avatar", { method: "POST", body: form });
+  return new Request("https://login.example.com/api/u/0/me/avatar", { method: "POST", body: form });
 }
 
 describe("avatar MIME allowlist and magic-byte validation", () => {

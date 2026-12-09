@@ -72,8 +72,9 @@ it("does not delete another user's submitted session ID", async () => {
 });
 
 it("deleting the current owned session also clears all local credentials", async () => {
-  mocks.get.mockResolvedValue({ session: identityFixture().state.session });
-  await expect(revokeDevice(identityFixture(), "session")).resolves.toEqual({ signedOut: true });
+  mocks.get.mockResolvedValue({ session: identityFixture(2).state.session });
+  await expect(revokeDevice(identityFixture(2), "session")).resolves.toEqual({ signedOut: true });
   expect(mocks.remove).toHaveBeenCalledWith({ sessionId: "session" });
+  expect(mocks.clear).toHaveBeenCalledWith(2);
   expect(mocks.clear).toHaveBeenCalledTimes(3);
 });

@@ -43,7 +43,7 @@ describe("base path configuration", () => {
 
   it("prefixes raw browser navigation while leaving Next.js links app-relative", () => {
     vi.stubEnv("BASE_PATH", "/auth");
-    for (const route of ["/login", "/account", "/verify", "/verify-email", "/idp/confirm"]) {
+    for (const route of ["/login", "/u/0", "/verify", "/verify-email", "/idp/confirm"]) {
       expect(withBasePath(`${route}?authRequest=V2_test`)).toBe(`/auth${route}?authRequest=V2_test`);
     }
     expect(authLink("/register", { authRequestId: "V2_a&b" })).toBe("/register?authRequest=V2_a%26b");

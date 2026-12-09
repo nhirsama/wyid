@@ -58,6 +58,7 @@ export async function startAccountIdpLink(identity: Identity, idpId: string): Pr
   else throw new AccountError(502, "idp_start_failed", "身份提供者未返回可用的授权地址。");
   const now = Date.now();
   await writeIdpLinkGrant({
+    slot: identity.slot,
     state,
     idpId: provider.id,
     organizationId: identity.organizationId,
@@ -76,9 +77,9 @@ export async function completeAccountIdpLink(input: { state: string; idpIntentId
   const grant = await readIdpLinkGrant();
   if (!grant || grant.state !== input.state) return "failed";
   let identity: Identity;
-  try { identity = await accountIdentity(); }
+  try { identity = await accountIdentity(grant.slot); }
   catch { return "failed"; }
-  if (grant.userId !== identity.ref.userId || grant.sessionId !== identity.ref.sessionId || grant.organizationId !== identity.organizationId) return "failed";
+  if (grant.slot !== identity.slot || grant.userId !== identity.ref.userId || grant.sessionId !== identity.ref.sessionId || grant.organizationId !== identity.organizationId) return "failed";
   const provider = identity.state.policy.identityProviders.find(item => item.id === grant.idpId);
   if (!provider || !provider.linkingAllowed) return "disabled";
   const retrieved = await zitadel.retrieveIdp(input.idpIntentId, input.idpIntentToken, identity.organizationId);

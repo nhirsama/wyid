@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api, cachedApiData, clearApiCache, post, readApi } from "@/lib/account/api";
+import { ApiError, api, cachedApiData, clearApiCache, post, readApi, setAccountApiScope } from "@/lib/account/api";
 
 const fetchMock = vi.fn<typeof fetch>();
 beforeEach(() => {
@@ -8,9 +8,10 @@ beforeEach(() => {
   vi.stubGlobal("document", { documentElement: { dataset: { basePath: "/id" } } });
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockReset();
+  setAccountApiScope(null);
   clearApiCache();
 });
-afterEach(() => { clearApiCache(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { setAccountApiScope(null); clearApiCache(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 const success = (data: unknown) => Response.json(data);
 
 describe("private account read cache", () => {
@@ -24,7 +25,20 @@ describe("private account read cache", () => {
     await expect(readApi("/apps")).resolves.toEqual({ applications: [] });
     expect(cachedApiData("/apps")).toEqual({ applications: [] });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith("/id/api/account/apps", expect.objectContaining({ credentials: "same-origin", cache: "no-store" }));
+    expect(fetchMock).toHaveBeenCalledWith("/id/api/u/0/apps", expect.objectContaining({ credentials: "same-origin", cache: "no-store" }));
+  });
+  it("routes requests to the active slot with X-Account-User and isolates slot caches", async () => {
+    setAccountApiScope({ slot: 2, userId: "user-2" });
+    fetchMock.mockResolvedValueOnce(success({ applications: ["app-2"] }));
+    await expect(readApi("/apps")).resolves.toEqual({ applications: ["app-2"] });
+    expect(fetchMock).toHaveBeenCalledWith("/id/api/u/2/apps", expect.objectContaining({
+      headers: expect.objectContaining({ "X-Account-User": "user-2" }),
+    }));
+    expect(cachedApiData("/apps", 2)).toEqual({ applications: ["app-2"] });
+    expect(cachedApiData("/apps", 0)).toBeNull();
+    fetchMock.mockResolvedValueOnce(Response.json({ error: { code: "account_mismatch", message: "账号变化" } }, { status: 409 }));
+    await expect(readApi("/me")).rejects.toMatchObject({ status: 409, code: "account_mismatch" });
+    expect(cachedApiData("/apps", 2)).toBeNull();
   });
   it("expires reads after one minute and deduplicates explicit refreshes", async () => {
     fetchMock.mockImplementation(async () => success({ applications: [] }));

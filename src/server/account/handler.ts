@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { isAccountSlot } from "@/lib/account/routes";
 import { getConfig } from "@/server/config";
 import { actionError } from "@/server/errors";
 import { clearAccountGrant, clearAuthenticatedSession, clearIdpLinkGrant, clearPendingSession, readAuthenticatedSession } from "@/server/session";
@@ -44,12 +45,14 @@ export async function readAccountBody(request: Request) {
   return parse(z.record(z.string(), z.unknown()), data);
 }
 
-export async function handleAccountRequest(request: Request, path: string[]) {
+export async function handleAccountRequest(request: Request, path: string[], slot = 0) {
   const headers = { "Cache-Control": "no-store, private", "Vary": "Cookie", "X-Content-Type-Options": "nosniff" };
   const json = (data: unknown, status = 200) => Response.json(data, { status, headers });
   try {
+    assert(isAccountSlot(slot), 404, "not_found", "请求的功能不存在。");
     assert(path.length > 0 && path.length <= 5 && path.every(segment => segment && !/[\/\\\u0000-\u001f\u007f]/.test(segment)), 404, "not_found", "请求的功能不存在。");
     const pathname = `/${path.join("/")}`, method = request.method;
+    const expectedUserId = request.headers.get("x-account-user")?.trim() || undefined;
     const mutation = method !== "GET";
     const avatar = pathname === "/me/avatar" && method === "POST";
     assert(request.headers.get("sec-fetch-site") !== "cross-site", 403, "invalid_origin", "请求来源无效。");
@@ -60,10 +63,13 @@ export async function handleAccountRequest(request: Request, path: string[]) {
     }
     const data = mutation && !avatar ? await readAccountBody(request) : {};
     if (pathname === "/logout" && method === "POST") {
-      const ref = await readAuthenticatedSession();
+      const ref = await readAuthenticatedSession(slot);
+      if (expectedUserId && ref && ref.userId !== expectedUserId) {
+        throw new AccountError(409, "account_mismatch", "当前槽位的登录账号已变化，请刷新页面后重试。");
+      }
       try { if (ref) await zitadel.deleteSession(ref); }
       catch { /* An already expired upstream session must not prevent local logout. */ }
-      finally { await Promise.all([clearAuthenticatedSession(), clearPendingSession(), clearAccountGrant(), clearIdpLinkGrant()]); }
+      finally { await Promise.all([clearAuthenticatedSession(slot), clearPendingSession(), clearAccountGrant(), clearIdpLinkGrant()]); }
       return json({ signedOut: true });
     }
     // These are the ONLY endpoints allowed to continue after newly enrolling a
@@ -71,14 +77,14 @@ export async function handleAccountRequest(request: Request, path: string[]) {
     if (method === "POST") {
       if (pathname === "/me/methods/key/verify") {
         const input = parse(z.object({ type: keyType, name: z.string().trim().min(1).max(200), credential }), data);
-        return json(await finishKey(input.type, input.credential, input.name));
+        return json(await finishKey(input.type, input.credential, input.name, slot, expectedUserId));
       }
-      if (pathname === "/me/methods/totp/verify") return json(await confirmTotp(parse(z.object({ code: z.string().regex(/^\d{6}$/) }), data).code));
-      if (pathname === "/me/methods/check/send") return json(await sendCheck());
-      if (pathname === "/me/methods/check") return json(await checkFactor(parse(z.object({ code: code.optional(), credential: credential.optional() }), data)));
-      if (pathname === "/me/phone/verify") return json(await confirmPhone(parse(z.object({ code }), data).code));
+      if (pathname === "/me/methods/totp/verify") return json(await confirmTotp(parse(z.object({ code: z.string().regex(/^\d{6}$/) }), data).code, slot, expectedUserId));
+      if (pathname === "/me/methods/check/send") return json(await sendCheck(slot, expectedUserId));
+      if (pathname === "/me/methods/check") return json(await checkFactor(parse(z.object({ code: code.optional(), credential: credential.optional() }), data), slot, expectedUserId));
+      if (pathname === "/me/phone/verify") return json(await confirmPhone(parse(z.object({ code }), data).code, slot, expectedUserId));
     }
-    const identity = await accountIdentity();
+    const identity = await accountIdentity(slot, false, expectedUserId);
     if (pathname === "/me" && method === "GET") return json({ account: accountProfile(identity.state.user, identity.state.session) });
     if (pathname === "/me" && method === "PATCH") return json(await updateProfile(identity, parse(profileSchema, data)));
     if (pathname === "/me/username" && method === "POST") return json(await updateUsername(identity, parse(usernameUpdateSchema, data)));

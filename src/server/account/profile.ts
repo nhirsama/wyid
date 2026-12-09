@@ -36,7 +36,7 @@ export async function updateUsername(identity: Identity, input: { username: stri
     await zitadel.session(identity.ref);
   } catch {
     requiresRelogin = true;
-    await Promise.all([clearAuthenticatedSession(), clearPendingSession(), clearAccountGrant()]);
+    await Promise.all([clearAuthenticatedSession(identity.slot), clearPendingSession(), clearAccountGrant()]);
   }
   return { account: accountProfile(await zitadel.user(identity.ref.userId), identity.state.session), requiresRelogin };
 }
@@ -50,7 +50,7 @@ export async function updateEmail(identity: Identity, input: { email: string; pa
   const url = `${siteUrl("/verify-email", getConfig().appUrl)}?userID={{.UserID}}&code={{.Code}}&orgID={{.OrgID}}`;
   await getUserClients(identity.ref.sessionToken, identity.organizationId).user.setEmail({ userId: identity.ref.userId, email: input.email, verification: { case: "sendCode", value: { urlTemplate: url } } });
   // Reuse the current project's email-verification flow, not a second login system.
-  await writePendingSession({ sessionId: identity.ref.sessionId, sessionToken: identity.ref.sessionToken, userId: identity.ref.userId, mfaStartedAt: identity.ref.mfaStartedAt });
+  await writePendingSession({ slot: identity.slot, sessionId: identity.ref.sessionId, sessionToken: identity.ref.sessionToken, userId: identity.ref.userId, mfaStartedAt: identity.ref.mfaStartedAt });
   return { userId: identity.ref.userId, account: accountProfile(await zitadel.user(identity.ref.userId), identity.state.session) };
 }
 export async function updatePassword(identity: Identity, input: { currentPassword?: string; password: string }) {

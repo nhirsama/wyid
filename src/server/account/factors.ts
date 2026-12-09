@@ -35,15 +35,15 @@ export async function authenticationMethods(identity: Identity): Promise<Methods
 
 async function startGrant(identity: Identity, type: AccountGrant["type"], phase: AccountGrant["phase"], id?: string) {
   const createdAt = Date.now();
-  const grant: AccountGrant = { sessionId: identity.ref.sessionId, userId: identity.ref.userId, type, phase, id, createdAt, expiresAt: createdAt + 600_000 };
+  const grant: AccountGrant = { slot: identity.slot, sessionId: identity.ref.sessionId, userId: identity.ref.userId, type, phase, id, createdAt, expiresAt: createdAt + 600_000 };
   await writeAccountGrant(grant);
   return grant;
 }
 export function assertBoundGrant(grant: AccountGrant | null, identity: Identity, type?: AccountGrant["type"], phase?: AccountGrant["phase"]): asserts grant is AccountGrant {
-  assert(grant && grant.expiresAt > Date.now() && grant.createdAt <= Date.now() && grant.sessionId === identity.ref.sessionId && grant.userId === identity.ref.userId && (!type || grant.type === type) && (!phase || grant.phase === phase), 400, "enrollment_expired", "绑定请求已失效，请重新开始设置。");
+  assert(grant && grant.expiresAt > Date.now() && grant.createdAt <= Date.now() && grant.slot === identity.slot && grant.sessionId === identity.ref.sessionId && grant.userId === identity.ref.userId && (!type || grant.type === type) && (!phase || grant.phase === phase), 400, "enrollment_expired", "绑定请求已失效，请重新开始设置。");
 }
-export async function continuation(type?: AccountGrant["type"], phase?: AccountGrant["phase"]) {
-  const identity = await accountIdentity(true);
+export async function continuation(slot = 0, type?: AccountGrant["type"], phase?: AccountGrant["phase"], expectedUserId?: string) {
+  const identity = await accountIdentity(slot, true, expectedUserId);
   const grant = await readAccountGrant();
   assertBoundGrant(grant, identity, type, phase);
   allowed(identity, grant.type === "phone" ? "otp-sms" : grant.type);
@@ -81,8 +81,8 @@ export async function startKey(identity: Identity, type: "passkey" | "webauthn")
   await startGrant(identity, type, "register", result.u2fId);
   return { publicKey };
 }
-export async function finishKey(type: "passkey" | "webauthn", credential: JsonObject, name: string) {
-  const { identity, grant } = await continuation(type, "register");
+export async function finishKey(type: "passkey" | "webauthn", credential: JsonObject, name: string, slot = 0, expectedUserId?: string) {
+  const { identity, grant } = await continuation(slot, type, "register", expectedUserId);
   assert(grant.id, 400, "invalid_registration", "缺少设备注册标识，请重新绑定。");
   const client = getClients().user;
   if (type === "passkey") await client.verifyPasskeyRegistration({ userId: identity.ref.userId, passkeyId: grant.id, publicKeyCredential: credential, passkeyName: name });
@@ -100,7 +100,7 @@ export async function startTotp(identity: Identity) {
 export async function persistRotation(identity: Identity, updated: SessionRef) {
   identity.ref = { ...identity.ref, sessionToken: updated.sessionToken };
   // Persist first: a subsequent profile/policy read must not lose a rotated token.
-  await writeAuthenticatedSession(identity.ref);
+  await writeAuthenticatedSession(identity.ref, identity.slot);
 }
 export function hasFreshFactor(identity: Identity, grant: AccountGrant) {
   const factors = identity.state.session.factors;
@@ -116,8 +116,8 @@ async function finishCheck(identity: Identity, grant: AccountGrant) {
   await clearAccountGrant();
   return { verified: true };
 }
-export async function confirmTotp(code: string) {
-  const { identity, grant } = await continuation("totp");
+export async function confirmTotp(code: string, slot = 0, expectedUserId?: string) {
+  const { identity, grant } = await continuation(slot, "totp", undefined, expectedUserId);
   if (grant.phase === "register") {
     await getClients().user.verifyTOTPRegistration({ userId: identity.ref.userId, code });
     await writeAccountGrant({ ...grant, phase: "check" });
@@ -137,8 +137,8 @@ export async function addOtp(identity: Identity, type: "otp-email" | "otp-sms") 
   else await client.addOTPSMS({ userId: identity.ref.userId });
   return { added: true };
 }
-export async function sendCheck() {
-  const { identity, grant } = await continuation(undefined, "check");
+export async function sendCheck(slot = 0, expectedUserId?: string) {
+  const { identity, grant } = await continuation(slot, undefined, "check", expectedUserId);
   assert(grant.type !== "phone", 400, "invalid_check", "请先验证手机号码。");
   if (grant.type === "totp") return { sent: false };
   if (grant.type === "passkey" || grant.type === "webauthn") {
@@ -149,8 +149,8 @@ export async function sendCheck() {
   await persistRotation(identity, await zitadel.challenge(identity.ref, grant.type === "otp-email" ? "otpEmail" : "otpSms"));
   return { sent: true };
 }
-export async function checkFactor(input: { code?: string; credential?: JsonObject }) {
-  const { identity, grant } = await continuation(undefined, "check");
+export async function checkFactor(input: { code?: string; credential?: JsonObject }, slot = 0, expectedUserId?: string) {
+  const { identity, grant } = await continuation(slot, undefined, "check", expectedUserId);
   assert(grant.type !== "phone", 400, "invalid_check", "请先验证手机号码。");
   if (grant.type === "passkey" || grant.type === "webauthn") {
     assert(input.credential, 400, "invalid_credential", "请完成设备验证。");
@@ -181,8 +181,8 @@ export async function startPhone(identity: Identity, phone: string) {
   await getUserClients(identity.ref.sessionToken, identity.organizationId).user.setPhone({ userId: identity.ref.userId, phone, verification: { case: "sendCode", value: {} } });
   return { sent: true };
 }
-export async function confirmPhone(code: string) {
-  const { identity, grant } = await continuation("phone", "register");
+export async function confirmPhone(code: string, slot = 0, expectedUserId?: string) {
+  const { identity, grant } = await continuation(slot, "phone", "register", expectedUserId);
   await getClients().user.verifyPhone({ userId: identity.ref.userId, verificationCode: code });
   const factors = await getClients().user.listAuthenticationFactors({ userId: identity.ref.userId, states: [AuthFactorState.READY] });
   const checkRequired = factors.result.some(factor => factor.type.case === "otpSms" && factor.state === AuthFactorState.READY);

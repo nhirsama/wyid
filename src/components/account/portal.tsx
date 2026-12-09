@@ -4,7 +4,8 @@ import Image from "next/image";
 import { useEffect, useState } from "react";
 import { BookOpen, Browser, Gear, Info, List, SignOut } from "@phosphor-icons/react";
 import { useBrand } from "@/components/auth/brand-provider";
-import { ApiError, clearApiCache, post, readApi } from "@/lib/account/api";
+import { ApiError, clearApiCache, post, readApi, setAccountApiScope } from "@/lib/account/api";
+import { accountSlotPath } from "@/lib/account/routes";
 import type { Account, PublicConfig } from "@/lib/account/types";
 import { AccountLink as Link, AccountNavigationProvider, useAccountRoute, useAccountRouter } from "./navigation";
 import { ApplicationsView } from "./applications-view";
@@ -22,12 +23,14 @@ const navigation = [
   { href: "/about", title: "关于", icon: Info },
 ];
 
-type PortalProps = { route: string; initialAccount: Account; config: PublicConfig };
+type PortalProps = { slot?: number; route: string; initialAccount: Account; config: PublicConfig };
 export function AccountPortal(props: PortalProps) {
-  return <AccountNavigationProvider route={props.route}><Portal initialAccount={props.initialAccount} config={props.config} /></AccountNavigationProvider>;
+  const slot = props.slot ?? 0;
+  setAccountApiScope({ slot, userId: props.initialAccount.id });
+  return <AccountNavigationProvider slot={slot} route={props.route}><Portal slot={slot} initialAccount={props.initialAccount} config={props.config} /></AccountNavigationProvider>;
 }
 
-function Portal({ initialAccount, config }: Omit<PortalProps, "route">) {
+function Portal({ slot, initialAccount, config }: { slot: number; initialAccount: Account; config: PublicConfig }) {
   const route = useAccountRoute();
   const brand = useBrand();
   const router = useAccountRouter();
@@ -37,6 +40,7 @@ function Portal({ initialAccount, config }: Omit<PortalProps, "route">) {
   const [signout, setSignout] = useState(false);
   const task = useTask();
   useEffect(() => {
+    setAccountApiScope({ slot, userId: initialAccount.id });
     let active = true;
     let pending = false;
     // The initial profile was just validated by the server. Returning from a
@@ -60,6 +64,11 @@ function Portal({ initialAccount, config }: Omit<PortalProps, "route">) {
         })
         .catch(cause => {
           if (!active) return;
+          if (cause instanceof ApiError && cause.code === "account_mismatch") {
+            clearApiCache();
+            window.location.reload();
+            return;
+          }
           const loginRequired = cause instanceof ApiError && (cause.status === 401 || cause.code === "authentication_incomplete");
           if (loginRequired) clearApiCache();
           setError({ loginRequired, message: loginRequired ? "登录状态发生变化，请重新验证后继续。" : "暂时无法刷新账号资料，请检查网络后稍后重试。" });
@@ -68,15 +77,15 @@ function Portal({ initialAccount, config }: Omit<PortalProps, "route">) {
     };
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
-    return () => { active = false; window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); clearApiCache(); };
-  }, [initialAccount.id]);
+    return () => { active = false; window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); setAccountApiScope(null); clearApiCache(); };
+  }, [slot, initialAccount.id]);
   const selected = (href: string) => href === "/apps" ? route.startsWith("/apps") : href.startsWith("/settings") ? route.startsWith("/settings") : route === href;
   const section = route.startsWith("/settings") ? "账号设置" : route === "/help" ? "接入帮助" : route === "/about" ? "关于" : "我的应用";
   const nav = <nav aria-label="主导航">{navigation.map(item => <Link key={item.href} href={item.href} className={selected(item.href) ? "selected" : ""} aria-current={selected(item.href) ? "page" : undefined} onClick={() => setMenu(false)}><item.icon size={19} />{item.title}</Link>)}</nav>;
   return <div className="account-ui"><div className="portal">
     <aside className="sidebar"><Link className="brand" href="/apps">{brand.icon && <Image src={brand.icon} width={32} height={32} unoptimized alt="" />}<strong>{brand.nickname}</strong></Link>{nav}<div className="sidebar-user"><Avatar account={account} /><div><strong>{account.displayName}</strong><small>{account.email}</small></div><button className="icon-button" aria-label="退出登录" onClick={() => { task.clear(); setSignout(true); }}><SignOut size={19} /></button></div></aside>
     <div className="main"><header className="topbar"><div><button className="icon-button mobile-menu" aria-label="打开菜单" aria-expanded={menu} onClick={() => setMenu(true)}><List size={21} /></button><strong>{section}</strong></div></header>
-      <main className="content" id="main-content">{error && <Notice kind="error">{error.message}{error.loginRequired && <Link href="/account">继续身份验证</Link>}</Notice>}
+      <main className="content" id="main-content">{error && <Notice kind="error">{error.message}{error.loginRequired && <Link href={accountSlotPath(slot)}>继续身份验证</Link>}</Notice>}
         {route.startsWith("/settings") ? <SettingsView key={route} route={route} account={account} onAccount={setAccount} config={config} /> : route === "/help" ? <HelpView issuer={config.issuer} /> : route === "/about" ? <AboutView /> : <ApplicationsView key={route} route={route} issuer={config.issuer} />}
       </main>
     </div>

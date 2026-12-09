@@ -85,6 +85,7 @@ describe("account identity provider linking and unlinking", () => {
     expect(started).toEqual({ url: "https://accounts.google.com/o/oauth2/auth" });
     expect(mocks.startIdp).toHaveBeenCalledWith("idp-google", expect.any(String), "/idp/link/callback", "org");
     expect(mocks.writeGrant).toHaveBeenCalledWith(expect.objectContaining({
+      slot: 0,
       idpId: "idp-google",
       organizationId: "org",
       userId: "user",
@@ -96,10 +97,11 @@ describe("account identity provider linking and unlinking", () => {
     const state = "00000000-0000-4000-8000-000000000000";
     const identity = identityWithProviders();
     mocks.identity.mockResolvedValue(identity);
-    mocks.readGrant.mockResolvedValue({ state, idpId: "idp-google", organizationId: "org", userId: "user", sessionId: "session", createdAt: Date.now() - 1000, expiresAt: Date.now() + 60_000 });
+    mocks.readGrant.mockResolvedValue({ slot: 0, state, idpId: "idp-google", organizationId: "org", userId: "user", sessionId: "session", createdAt: Date.now() - 1000, expiresAt: Date.now() + 60_000 });
     mocks.retrieveIdp.mockResolvedValue({ userId: "", idpInformation: { idpId: "idp-google", userId: "g-1", userName: "alice@gmail.com" } });
 
     expect(await completeAccountIdpLink({ state, idpIntentId: "intent-1", idpIntentToken: "tok-1" })).toBe("linked");
+    expect(mocks.identity).toHaveBeenCalledWith(0);
     expect(mocks.addIdpLink).toHaveBeenCalledWith("user", { idpId: "idp-google", userId: "g-1", userName: "alice@gmail.com" });
 
     mocks.retrieveIdp.mockResolvedValueOnce({ userId: "user", idpInformation: { idpId: "idp-google", userId: "g-1", userName: "alice@gmail.com" } });
@@ -108,7 +110,10 @@ describe("account identity provider linking and unlinking", () => {
     mocks.retrieveIdp.mockResolvedValueOnce({ userId: "other-user", idpInformation: { idpId: "idp-google", userId: "g-1", userName: "alice@gmail.com" } });
     expect(await completeAccountIdpLink({ state, idpIntentId: "intent-1", idpIntentToken: "tok-1" })).toBe("in_use");
 
-    mocks.readGrant.mockResolvedValueOnce({ state, idpId: "idp-google", organizationId: "org", userId: "user", sessionId: "other-session", createdAt: Date.now() - 1000, expiresAt: Date.now() + 60_000 });
+    mocks.readGrant.mockResolvedValueOnce({ slot: 0, state, idpId: "idp-google", organizationId: "org", userId: "user", sessionId: "other-session", createdAt: Date.now() - 1000, expiresAt: Date.now() + 60_000 });
+    expect(await completeAccountIdpLink({ state, idpIntentId: "intent-1", idpIntentToken: "tok-1" })).toBe("failed");
+
+    mocks.readGrant.mockResolvedValueOnce({ slot: 2, state, idpId: "idp-google", organizationId: "org", userId: "user", sessionId: "session", createdAt: Date.now() - 1000, expiresAt: Date.now() + 60_000 });
     expect(await completeAccountIdpLink({ state, idpIntentId: "intent-1", idpIntentToken: "tok-1" })).toBe("failed");
   });
 

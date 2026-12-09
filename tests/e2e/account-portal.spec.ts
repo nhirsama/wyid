@@ -10,7 +10,7 @@ import { AccountPortal } from "@/components/account/portal";
 const account = { id: "user", username: "test-user", displayName: "测试账号", givenName: "Given", familyName: "Family", email: "user@example.com", emailVerified: true, preferredLanguage: "zh-CN" };
 const config = { configured: true, missing: [], issuer: "https://id.example.com", loginMethods: { password: true, registration: true, passkey: true }, passwordPolicy: { minLength: 8, hasUppercase: true, hasLowercase: true, hasNumber: true, hasSymbol: false } };
 const basePath = document.documentElement.dataset.basePath || "";
-createRoot(document.getElementById("root")).render(<BrandProvider brand={{ nickname: "Test ID" }} basePath={basePath}><AccountPortal route={window.location.pathname.slice((basePath + "/account").length)} initialAccount={account} config={config} /></BrandProvider>);
+createRoot(document.getElementById("root")).render(<BrandProvider brand={{ nickname: "Test ID" }} basePath={basePath}><AccountPortal slot={0} route={window.location.pathname.slice((basePath + "/u/0").length)} initialAccount={account} config={config} /></BrandProvider>);
 `;
 let html: string;
 let javascript: string;
@@ -49,11 +49,11 @@ test.beforeEach(async ({ context }) => {
     const request = route.request(), path = new URL(request.url()).pathname;
     if (path === "/fixture.js") return route.fulfill({ contentType: "text/javascript; charset=utf-8", body: javascript });
     if (request.url() === "https://assets.example.com/avatar.png") return route.fulfill({ contentType: "image/png", body: avatarImage });
-    if (!path.includes("/api/account/")) {
-      const basePath = path.slice(0, path.lastIndexOf("/account/"));
+    if (!path.includes("/api/u/0/")) {
+      const basePath = path.slice(0, path.lastIndexOf("/u/0/"));
       return route.fulfill({ contentType: "text/html; charset=utf-8", body: html.replace('data-base-path="/id"', `data-base-path="${basePath}"`) });
     }
-    const endpoint = path.slice(path.indexOf("/api/account") + "/api/account".length), method = request.method();
+    const endpoint = path.slice(path.indexOf("/api/u/0") + "/api/u/0".length), method = request.method();
     const data = method === "GET" || request.headers()["content-type"]?.startsWith("multipart/form-data") ? {} : request.postDataJSON() || {};
     calls.push({ path: endpoint, method, data });
     let value: unknown = {};
@@ -84,7 +84,7 @@ test.beforeEach(async ({ context }) => {
 });
 
 test("applications, base-path navigation, create wizard and exact callback fields", async ({ page }, testInfo) => {
-  await page.goto("http://localhost/id/account/apps");
+  await page.goto("http://localhost/id/u/0/apps");
   await expect(page.getByRole("heading", { name: "我的应用", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "测试网站", exact: true })).toBeVisible();
   await page.getByRole("textbox", { name: "搜索应用" }).fill("unmatched");
@@ -93,7 +93,7 @@ test("applications, base-path navigation, create wizard and exact callback field
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
   await page.screenshot({ path: testInfo.outputPath("applications.png"), fullPage: true });
   await page.getByRole("link", { name: "创建应用", exact: true }).click();
-  await expect(page).toHaveURL("http://localhost/id/account/apps/new");
+  await expect(page).toHaveURL("http://localhost/id/u/0/apps/new");
   await page.getByRole("button", { name: /有后端的网站/ }).click();
   await page.getByRole("button", { name: "下一步" }).click();
   await page.getByLabel("应用名称", { exact: true }).fill("新的服务端网站");
@@ -104,9 +104,9 @@ test("applications, base-path navigation, create wizard and exact callback field
   await expect(page.getByRole("button", { name: "显示密钥", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "显示密钥", exact: true }).click();
   await expect(page.getByText("one-time-secret", { exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "进入应用详情" })).toHaveAttribute("href", "/id/account/apps/project:new-app");
+  await expect(page.getByRole("link", { name: "进入应用详情" })).toHaveAttribute("href", "/id/u/0/apps/project:new-app");
   await page.getByRole("link", { name: "进入应用详情" }).click();
-  await expect(page).toHaveURL("http://localhost/id/account/apps/project:new-app");
+  await expect(page).toHaveURL("http://localhost/id/u/0/apps/project:new-app");
   await expect(page.getByRole("heading", { name: "新的服务端网站", exact: true })).toBeVisible();
 });
 
@@ -116,13 +116,13 @@ for (const basePath of ["", "/id", "/account/login-ui"]) {
     const reads: string[] = [];
     page.on("request", request => {
       if (request.isNavigationRequest()) navigations.push(request.url());
-      if (request.method() === "GET" && request.url().includes("/api/account/")) reads.push(new URL(request.url()).pathname);
+      if (request.method() === "GET" && request.url().includes("/api/u/0/")) reads.push(new URL(request.url()).pathname);
     });
-    await page.goto(`http://localhost${basePath}/account/apps`);
+    await page.goto(`http://localhost${basePath}/u/0/apps`);
     await expect(page.getByRole("link", { name: "测试网站", exact: true })).toBeVisible();
     const shell = await page.locator(".portal").elementHandle();
     await page.getByRole("link", { name: "测试网站", exact: true }).click();
-    await expect(page).toHaveURL(`http://localhost${basePath}/account/apps/project:app`);
+    await expect(page).toHaveURL(`http://localhost${basePath}/u/0/apps/project:app`);
     await expect(page.getByRole("heading", { name: "测试网站", exact: true })).toBeVisible();
     await page.goBack();
     await expect(page.getByRole("heading", { name: "我的应用", exact: true })).toBeVisible();
@@ -132,13 +132,13 @@ for (const basePath of ["", "/id", "/account/login-ui"]) {
     await expect(page.getByRole("heading", { name: "我的应用", exact: true })).toBeVisible();
     expect(await shell!.evaluate(node => node.isConnected)).toBe(true);
     expect(navigations).toHaveLength(1);
-    expect(reads.filter(path => path === `${basePath}/api/account/apps`)).toHaveLength(1);
+    expect(reads.filter(path => path === `${basePath}/api/u/0/apps`)).toHaveLength(1);
     expect(reads.filter(path => path.includes("/apps/project"))).toHaveLength(1);
   });
 }
 
 test("profile saves survive a page switch without refetching the entire portal", async ({ page }) => {
-  await page.goto("http://localhost/id/account/settings/profile");
+  await page.goto("http://localhost/id/u/0/settings/profile");
   await page.getByLabel("昵称", { exact: true }).fill("新的昵称");
   await page.getByRole("button", { name: "保存资料", exact: true }).click();
   await expect(page.getByText("个人资料已保存。", { exact: true })).toBeVisible();
@@ -150,7 +150,7 @@ test("profile saves survive a page switch without refetching the entire portal",
 });
 
 test("a unified profile places an editable avatar beside the forms and uploads without reloading", async ({ page, isMobile }, testInfo) => {
-  await page.goto("http://localhost/id/account/settings/profile");
+  await page.goto("http://localhost/id/u/0/settings/profile");
   await expect(page.locator(".panel")).toHaveCount(2);
   await expect(page.getByRole("heading", { name: "个人资料", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "账号信息", exact: true })).toBeVisible();
@@ -187,7 +187,7 @@ test("a unified profile places an editable avatar beside the forms and uploads w
 });
 
 test("avatar previews can be cancelled or replaced and reject invalid files before uploading", async ({ page }) => {
-  await page.goto("http://localhost/id/account/settings/profile");
+  await page.goto("http://localhost/id/u/0/settings/profile");
   const input = page.getByLabel("选择头像图片", { exact: true });
   const file = { name: "avatar.png", mimeType: "image/png", buffer: avatarImage };
   await input.setInputFiles(file);
@@ -208,18 +208,18 @@ test("avatar previews can be cancelled or replaced and reject invalid files befo
     await expect(page.getByRole("alert")).toHaveText(message);
     await expect(page.getByRole("button", { name: "保存头像", exact: true })).toHaveCount(0);
   }
-  const calls = await page.evaluate(async () => (await (await fetch("/id/api/account/test-calls")).json()).calls);
+  const calls = await page.evaluate(async () => (await (await fetch("/id/api/u/0/test-calls")).json()).calls);
   expect(calls.filter((call: { path: string }) => call.path === "/me/avatar")).toHaveLength(0);
 });
 
 test("an avatar upload disables editing while pending and keeps the preview for retry on failure", async ({ page }) => {
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
-  await page.route("**/api/account/me/avatar", async route => {
+  await page.route("**/api/u/0/me/avatar", async route => {
     await pending;
     await route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ error: { code: "avatar_upload_failed", message: "头像上传失败，请重试。" } }) });
   });
-  await page.goto("http://localhost/id/account/settings/profile");
+  await page.goto("http://localhost/id/u/0/settings/profile");
   await page.getByLabel("选择头像图片", { exact: true }).setInputFiles({ name: "avatar.png", mimeType: "image/png", buffer: avatarImage });
   await page.getByRole("button", { name: "保存头像", exact: true }).click();
   try {
@@ -229,13 +229,13 @@ test("an avatar upload disables editing while pending and keeps the preview for 
   } finally { release(); }
   await expect(page.getByRole("alert")).toContainText("头像上传失败，请重试。");
   await expect(page.getByRole("img", { name: "所选头像预览", exact: true })).toBeVisible();
-  await page.unroute("**/api/account/me/avatar");
+  await page.unroute("**/api/u/0/me/avatar");
   await page.getByRole("button", { name: "保存头像", exact: true }).click();
   await expect(page.getByText("头像已更新。", { exact: true })).toBeVisible();
 });
 
 test("the merged profile preserves the separate email verification flow and unsaved profile fields", async ({ page }) => {
-  await page.goto("http://localhost/id/account/settings/profile");
+  await page.goto("http://localhost/id/u/0/settings/profile");
   await page.getByLabel("昵称", { exact: true }).fill("未保存的昵称");
   await page.locator(".setting-row").filter({ hasText: "邮箱" }).getByRole("button", { name: "更改", exact: true }).click();
   await page.getByLabel("新邮箱", { exact: true }).fill("new@example.com");
@@ -245,28 +245,28 @@ test("the merged profile preserves the separate email verification flow and unsa
   await expect(page.getByText("待验证", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "输入验证码", exact: true })).toHaveAttribute("href", "/id/verify-email?userID=user");
   await expect(page.getByLabel("昵称", { exact: true })).toHaveValue("未保存的昵称");
-  const calls = await page.evaluate(async () => (await (await fetch("/id/api/account/test-calls")).json()).calls);
+  const calls = await page.evaluate(async () => (await (await fetch("/id/api/u/0/test-calls")).json()).calls);
   expect(calls.filter((call: { path: string; method: string }) => call.path === "/me" && call.method === "PATCH")).toHaveLength(0);
 });
 
 test("programmatic navigation after deletion invalidates the list without reloading", async ({ page }) => {
-  await page.goto("http://localhost/id/account/apps");
+  await page.goto("http://localhost/id/u/0/apps");
   await page.getByRole("link", { name: "测试网站", exact: true }).click();
   const shell = await page.locator(".portal").elementHandle();
   await page.getByRole("tab", { name: "应用设置", exact: true }).click();
   await page.getByRole("button", { name: "删除", exact: true }).click();
   await page.getByRole("button", { name: "确认", exact: true }).click();
-  await expect(page).toHaveURL("http://localhost/id/account/apps");
+  await expect(page).toHaveURL("http://localhost/id/u/0/apps");
   await expect(page.getByRole("heading", { name: "创建你的第一个应用", exact: true })).toBeVisible();
   expect(await shell!.evaluate(node => node.isConnected)).toBe(true);
 });
 
 test("focus and visibility changes throttle background checks without evicting lists", async ({ page }) => {
   await page.clock.install();
-  await page.goto("http://localhost/id/account/apps");
+  await page.goto("http://localhost/id/u/0/apps");
   await expect(page.getByRole("link", { name: "测试网站", exact: true })).toBeVisible();
   const checks: string[] = [];
-  page.on("request", request => { if (new URL(request.url()).pathname === "/id/api/account/me") checks.push(request.url()); });
+  page.on("request", request => { if (new URL(request.url()).pathname === "/id/api/u/0/me") checks.push(request.url()); });
   const focus = () => page.evaluate(() => {
     for (let i = 0; i < 10; i++) {
       window.dispatchEvent(new Event("focus"));
@@ -282,16 +282,16 @@ test("focus and visibility changes throttle background checks without evicting l
   expect(checks).toHaveLength(1);
   await page.getByRole("link", { name: "测试网站", exact: true }).click();
   await page.locator(".back-link").click();
-  const calls = await page.evaluate(async () => (await (await fetch("/id/api/account/test-calls")).json()).calls);
+  const calls = await page.evaluate(async () => (await (await fetch("/id/api/u/0/test-calls")).json()).calls);
   // The cache has expired after a minute, so exactly one fresh list read is needed.
   expect(calls.filter((call: { path: string }) => call.path === "/apps")).toHaveLength(2);
 });
 
 test("a temporary background refresh failure does not claim the session expired", async ({ page }) => {
   await page.clock.install();
-  await page.goto("http://localhost/id/account/apps");
+  await page.goto("http://localhost/id/u/0/apps");
   await expect(page.getByRole("link", { name: "测试网站", exact: true })).toBeVisible();
-  await page.route("**/api/account/me", route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "unavailable", message: "稍后重试" } }) }));
+  await page.route("**/api/u/0/me", route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "unavailable", message: "稍后重试" } }) }));
   await page.clock.fastForward(60_001);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("alert")).toContainText("暂时无法刷新账号资料");
@@ -301,22 +301,22 @@ test("a temporary background refresh failure does not claim the session expired"
 
 test("an expired background session still requires server-owned authentication", async ({ page }) => {
   await page.clock.install();
-  await page.goto("http://localhost/id/account/apps");
+  await page.goto("http://localhost/id/u/0/apps");
   await expect(page.getByRole("link", { name: "测试网站", exact: true })).toBeVisible();
-  await page.route("**/api/account/me", route => route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: { code: "session_expired", message: "重新登录" } }) }));
+  await page.route("**/api/u/0/me", route => route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: { code: "session_expired", message: "重新登录" } }) }));
   await page.clock.fastForward(60_001);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("alert")).toContainText("登录状态发生变化");
-  await expect(page.getByRole("link", { name: "继续身份验证", exact: true })).toHaveAttribute("href", "/id/account");
+  await expect(page.getByRole("link", { name: "继续身份验证", exact: true })).toHaveAttribute("href", "/id/u/0");
 });
 
 test("switching accounts in another tab discards the previous principal's document", async ({ page }) => {
   await page.clock.install();
   const documents: string[] = [];
   page.on("request", request => { if (request.isNavigationRequest()) documents.push(request.url()); });
-  await page.goto("http://localhost/id/account/apps");
+  await page.goto("http://localhost/id/u/0/apps");
   await expect(page.getByRole("link", { name: "测试网站", exact: true })).toBeVisible();
-  await page.route("**/api/account/me", route => route.fulfill({ contentType: "application/json", body: JSON.stringify({ account: { id: "another-user", displayName: "其他账号" } }) }));
+  await page.route("**/api/u/0/me", route => route.fulfill({ contentType: "application/json", body: JSON.stringify({ account: { id: "another-user", displayName: "其他账号" } }) }));
   await page.clock.fastForward(60_001);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect.poll(() => documents.length).toBe(2);
@@ -324,7 +324,7 @@ test("switching accounts in another tab discards the previous principal's docume
 });
 
 test("modified link clicks are left to the browser instead of portal navigation", async ({ page }) => {
-  await page.goto("http://localhost/id/account/apps");
+  await page.goto("http://localhost/id/u/0/apps");
   const link = page.getByRole("link", { name: "测试网站", exact: true });
   await expect(link).toBeVisible();
   for (const modifier of ["ctrlKey", "metaKey", "shiftKey", "altKey"]) {
@@ -338,17 +338,17 @@ test("modified link clicks are left to the browser instead of portal navigation"
     }, modifier);
     expect(intercepted, modifier).toBe(false);
   }
-  await expect(page).toHaveURL("http://localhost/id/account/apps");
+  await expect(page).toHaveURL("http://localhost/id/u/0/apps");
 });
 
 test("profile fields and TOTP QR setup work in the current visual shell", async ({ page }, testInfo) => {
-  await page.goto("http://localhost/id/account/settings/profile");
+  await page.goto("http://localhost/id/u/0/settings/profile");
   await page.getByLabel("昵称", { exact: true }).fill("新的昵称");
   await page.getByLabel("通知语言", { exact: true }).selectOption("en");
   await page.getByRole("button", { name: "保存资料", exact: true }).click();
   await expect(page.getByText("个人资料已保存。", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "密码与验证方式", exact: true }).click();
-  await expect(page).toHaveURL("http://localhost/id/account/settings/security");
+  await expect(page).toHaveURL("http://localhost/id/u/0/settings/security");
   const row = page.locator(".setting-row").filter({ hasText: "验证器 TOTP" });
   await row.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("button", { name: "获取验证器密钥", exact: true }).click();
@@ -366,7 +366,7 @@ test("Passkey registration creates a resident credential, then performs a fresh 
   await client.send("WebAuthn.enable");
   const { authenticatorId } = await client.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
   try {
-    await page.goto("http://localhost/id/account/settings/security");
+    await page.goto("http://localhost/id/u/0/settings/security");
     await page.locator(".setting-row").filter({ hasText: "通行密钥 Passkey" }).getByRole("button", { name: "添加", exact: true }).click();
     await page.getByLabel("设备名称", { exact: true }).fill("Bitwarden 测试");
     await page.getByRole("button", { name: "开始绑定", exact: true }).click();
@@ -376,13 +376,13 @@ test("Passkey registration creates a resident credential, then performs a fresh 
     await page.getByRole("button", { name: "验证并完成设置", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Bitwarden 测试", exact: true })).toBeVisible();
-    const calls = await page.evaluate(async () => (await (await fetch("/id/api/account/test-calls")).json()).calls);
+    const calls = await page.evaluate(async () => (await (await fetch("/id/api/u/0/test-calls")).json()).calls);
     expect(calls.filter((call: { path: string }) => call.path === "/me/methods/check")).toHaveLength(1);
   } finally { if (!page.isClosed()) { await client.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId }); await client.detach(); } }
 });
 
 test("device confirmations, mobile navigation and help remain under the base path", async ({ page, isMobile }) => {
-  await page.goto("http://localhost/id/account/settings/devices");
+  await page.goto("http://localhost/id/u/0/settings/devices");
   await expect(page.getByText("Firefox 其他设备", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "退出其他设备", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "退出其他设备？" })).toBeVisible();
@@ -392,8 +392,8 @@ test("device confirmations, mobile navigation and help remain under the base pat
     await page.getByRole("button", { name: "打开菜单", exact: true }).click();
     await page.getByRole("dialog").getByRole("link", { name: "接入帮助", exact: true }).click();
   } else await page.locator(".sidebar").getByRole("link", { name: "接入帮助", exact: true }).click();
-  await expect(page).toHaveURL("http://localhost/id/account/help");
+  await expect(page).toHaveURL("http://localhost/id/u/0/help");
   await expect(page.getByRole("heading", { name: "接入帮助", exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
-  await expect(page.getByRole("link", { name: "创建应用", exact: true })).toHaveAttribute("href", "/id/account/apps/new");
+  await expect(page.getByRole("link", { name: "创建应用", exact: true })).toHaveAttribute("href", "/id/u/0/apps/new");
 });

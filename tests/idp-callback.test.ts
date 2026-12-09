@@ -24,7 +24,7 @@ describe("identity-provider callback redirects", () => {
     expect(mocks.clearPending).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["/account", "/verify", "/idp/confirm?state=value"])("resolves local redirect %s under the base path", async target => {
+  it.each(["/u/0", "/verify", "/idp/confirm?state=value"])("resolves local redirect %s under the base path", async target => {
     mocks.complete.mockResolvedValue({ ok: true, redirect: target });
     const response = await GET(callback());
     expect(response.headers.get("location")).toBe(`https://login.example.com/auth${target}`);
@@ -38,7 +38,7 @@ describe("identity-provider callback redirects", () => {
   });
 
   it("passes the intent ID and token sent by ZITADEL to the login action", async () => {
-    mocks.complete.mockResolvedValue({ ok: true, redirect: "/account" });
+    mocks.complete.mockResolvedValue({ ok: true, redirect: "/u/0" });
     await GET(callback("&id=intent-1&token=token-1&user=ignored"));
     expect(mocks.complete).toHaveBeenCalledExactlyOnceWith({ state, idpIntentId: "intent-1", idpIntentToken: "token-1" });
   });

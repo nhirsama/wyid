@@ -45,7 +45,7 @@ it("updates username with user credentials and handles conflicts or session inva
   mocks.user.mockResolvedValueOnce(updatedUser);
   const relogin = await updateUsername(identityFixture(), { username: "new-user-01" });
   expect(relogin.requiresRelogin).toBe(true);
-  expect(mocks.clearAuth).toHaveBeenCalledTimes(1);
+  expect(mocks.clearAuth).toHaveBeenCalledWith(0);
   expect(mocks.clearPending).toHaveBeenCalledTimes(1);
   expect(mocks.clearGrant).toHaveBeenCalledTimes(1);
 });
@@ -59,7 +59,7 @@ it("reauthenticates email changes and persists the rotated token before any writ
   expect(mocks.userClients).toHaveBeenCalledWith("rotated-token", "org");
   expect(mocks.write.mock.invocationCallOrder[0]).toBeLessThan(mocks.email.mock.invocationCallOrder[0]);
   expect(mocks.email).toHaveBeenCalledWith({ userId: "user", email: "new@example.com", verification: { case: "sendCode", value: { urlTemplate: "https://login.example.com/id/verify-email?userID={{.UserID}}&code={{.Code}}&orgID={{.OrgID}}" } } });
-  expect(mocks.pending).toHaveBeenCalledWith(expect.objectContaining({ userId: "user", sessionId: "session", sessionToken: "rotated-token" }));
+  expect(mocks.pending).toHaveBeenCalledWith(expect.objectContaining({ slot: 0, userId: "user", sessionId: "session", sessionToken: "rotated-token" }));
 });
 it("does not change email without native current-password verification", async () => {
   mocks.update.mockRejectedValue(new Error("wrong password"));

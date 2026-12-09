@@ -3,8 +3,9 @@ import { UserSchema } from "@zitadel/proto/zitadel/user/v2/user_pb.js";
 import { SessionSchema } from "@zitadel/proto/zitadel/session/v2/session_pb.js";
 import type { Identity } from "@/server/account/identity";
 
-export function identityFixture(): Identity {
+export function identityFixture(slot = 0): Identity {
   return {
+    slot,
     organizationId: "org", ref: { userId: "user", sessionId: "session", sessionToken: "user-session-token" },
     state: {
       step: "complete", userId: "user", methods: [], needsEnrollment: false,

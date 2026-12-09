@@ -10,7 +10,7 @@ const discovery = { challenge: "discovery-challenge", rpId: "login.example.com",
 const options = { challenge: "native-challenge", rpId: "login.example.com", userVerification: "required" };
 const account = { id: "credential-id", response: { userHandle: Buffer.from("user-id").toString("base64url") } };
 const assertion = { id: "credential-id", response: { signature: "native-signature" } };
-const success = { ok: true, redirect: "/account" };
+const success = { ok: true, redirect: "/u/0" };
 
 beforeEach(() => {
   vi.resetAllMocks();
